@@ -30,6 +30,9 @@ on:
 permissions:
   contents: write
 
+env:
+  QT_VERSION: '6.12.1'
+
 jobs:
   build:
     name: Build, Test & Package
@@ -41,34 +44,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Free Runner Disk Space
-        shell: pwsh
-        run: |
-          Write-Host "Initial disk space:"
-          Get-PSDrive C | Select-Object Used, Free
-          
-          $pathsToRemove = @(
-              "C:\Program Files\Android",
-              "C:\Program Files (x86)\Android",
-              "C:\Program Files\Java",
-              "C:\hostedtoolcache\windows\Java*",
-              "C:\hostedtoolcache\windows\Ruby",
-              "C:\hostedtoolcache\windows\Go",
-              "C:\ProgramData\Chocolatey"
-          )
-          
-          foreach ($p in $pathsToRemove) {
-              if (Test-Path $p) {
-                  Write-Host "Removing $p..."
-                  Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue
-              }
-          }
-          
-          Write-Host "Disk space after cleanup:"
-          Get-PSDrive C | Select-Object Used, Free
-
       - name: Setup MSVC Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          # aqtinstall 3.3.0 lacks Qt 6.11+ Windows repository layout support.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtshadertools
+          cache: true
 
       - name: Setup sccache
         uses: Mozilla-Actions/sccache-action@v0.0.11
@@ -77,21 +68,6 @@ jobs:
         shell: pwsh
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
-
-      - name: Cache vcpkg artifacts
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
-            C:/Users/runneradmin/AppData/Local/vcpkg/archives
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            vcpkg-${{ runner.os }}-
-
-      - name: Setup vcpkg Environment
-        shell: pwsh
-        run: |
-          echo "VCPKG_BINARY_SOURCES=clear;x-gha,readwrite" >> $env:GITHUB_ENV
 
       - name: Determine Release Information
         id: release_info
@@ -126,19 +102,14 @@ jobs:
           echo "should_release=$shouldRelease" >> $env:GITHUB_OUTPUT
           echo "release_tag=$tagName" >> $env:GITHUB_OUTPUT
 
-      - name: Configure CMake with vcpkg
+      - name: Configure CMake
         shell: pwsh
-        run: |
-          cmake --preset cmake-release `
-                -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-                -DVCPKG_OVERLAY_TRIPLETS="${{ github.workspace }}/triplets" `
-                -DVCPKG_TARGET_TRIPLET="x64-windows-release" `
-                -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build"
+        run: cmake --preset cmake-release -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
 
       - name: Build Application
         shell: pwsh
         run: |
-          cmake --build --preset cmake-release
+          cmake --build --preset cmake-release --parallel
 
       - name: Install and Deploy Self-Contained Bundle
         shell: pwsh
