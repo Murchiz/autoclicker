@@ -52,6 +52,8 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
+          # aqtinstall 3.3.0 lacks Qt 6.11+ Windows repository layout support.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
           version: ${{ env.QT_VERSION }}
           host: windows
           target: desktop
