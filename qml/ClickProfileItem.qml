@@ -12,7 +12,7 @@ Rectangle {
     height: root.implicitHeight
     color: "#2d2d2d"
     radius: 10
-    border.color: root.isActive ? "#4CAF50" : "#444444"
+    border.color: root.isActive ? root.statusColor : "#444444"
     border.width: root.isActive ? 3 : 1
 
     // Simply making these 'required' allows ListView to map them automatically!
@@ -26,9 +26,20 @@ Rectangle {
     required property double maxFrequency
     required property int mode
     required property bool isActive
+    required property int clickMethod
+    required property string targetWindowTitle
+    required property int deliveryStatus
     readonly property int controlHeight: 36
     readonly property int labelHeight: 16
     readonly property int secondaryRowGap: root.randomFrequencyEnabled ? 18 : 16
+    readonly property bool windowScoped: root.clickMethod !== AC.ClickProfile.AnyWindow
+    readonly property bool waitingForWindow: root.deliveryStatus === AC.ClickProfile.WaitingForWindow
+    readonly property color statusColor: root.waitingForWindow ? "#e4ae53" : root.isActive ? "#4CAF50" : "#888888"
+    readonly property bool canStart: root.targetButtonCode > 0 && (!root.windowScoped || root.targetWindowTitle !== "")
+
+    function tr(key: string): string {
+        return AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor(key);
+    }
 
     function normalizedFrequencyText(value) {
         return Number(value).toFixed(2);
@@ -76,17 +87,20 @@ Rectangle {
         }
     }
 
-    RowLayout {
+    GridLayout {
         id: contentLayout
         anchors.fill: parent
         anchors.margins: root.contentMargin
-        spacing: 12
+        columns: 2
+        columnSpacing: 12
+        rowSpacing: 8
 
         // Status Bar
         Rectangle {
+            Layout.rowSpan: 2
             Layout.fillHeight: true
             Layout.preferredWidth: 6
-            color: root.isActive ? "#4CAF50" : "#555555"
+            color: root.isActive ? root.statusColor : "#555555"
             radius: 3
         }
 
@@ -475,11 +489,11 @@ Rectangle {
                                 Layout.preferredWidth: 8
                                 Layout.preferredHeight: 8
                                 radius: 4
-                                color: root.isActive ? "#4CAF50" : "#888888"
+                                color: root.statusColor
                                 Layout.alignment: Qt.AlignHCenter
 
                                 SequentialAnimation on color {
-                                    running: root.isActive
+                                    running: root.isActive && !root.waitingForWindow
                                     loops: Animation.Infinite
                                     ColorAnimation {
                                         to: "#4CAF50"
@@ -492,10 +506,10 @@ Rectangle {
                                 }
                             }
                             Text {
-                                text: root.isActive ? (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("active")) : (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("inactive"))
+                                text: root.tr(root.waitingForWindow ? "waiting_for_window" : root.isActive ? "active" : "inactive")
                                 font.pixelSize: 9
                                 font.bold: true
-                                color: root.isActive ? "#4CAF50" : "#888888"
+                                color: root.statusColor
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
@@ -512,7 +526,7 @@ Rectangle {
                         Layout.minimumWidth: 80
                         color: root.mode === 1 ? "#4a4a4a" : (root.isActive ? "#cc4444" : (tglBtnArea.containsMouse ? "#45a049" : "#4CAF50"))
                         radius: 8
-                        opacity: root.mode === 1 ? 0.7 : 1.0
+                        opacity: tglBtnArea.enabled ? 1.0 : 0.7
 
                         Text {
                             anchors.centerIn: parent
@@ -528,7 +542,7 @@ Rectangle {
                             id: tglBtnArea
                             anchors.fill: parent
                             hoverEnabled: true
-                            enabled: root.mode === 0
+                            enabled: root.mode === 0 && (root.isActive || root.canStart)
                             onClicked: AC.AutoClickerController.toggleProfile(root.profileId)
                         }
                     }
@@ -560,6 +574,65 @@ Rectangle {
                         }
                     }
                 }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: root.tr("click_method")
+                    color: "#bbbbbb"
+                }
+                ComboBox {
+                    id: methodSelector
+                    model: [
+                        { "name": root.tr("any_window"), "method": AC.ClickProfile.AnyWindow },
+                        { "name": "SendInput", "method": AC.ClickProfile.SendInputWindow },
+                        { "name": "PostMessageW", "method": AC.ClickProfile.PostMessageWindow }
+                    ]
+                    textRole: "name"
+                    valueRole: "method"
+                    currentValue: root.clickMethod
+                    onActivated: AC.AutoClickerController.setClickMethod(root.profileId, methodSelector.currentValue)
+                }
+                Button {
+                    visible: root.windowScoped
+                    text: root.tr("pick_window")
+                    onClicked: AC.AutoClickerController.startPickingWindow(root.profileId)
+                }
+                Label {
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: !root.windowScoped ? "" : root.targetWindowTitle || root.tr("no_window_selected")
+                    color: "#dddddd"
+                    ToolTip.visible: root.windowScoped && windowTitleHover.hovered && root.targetWindowTitle !== ""
+                    ToolTip.text: root.targetWindowTitle
+                    HoverHandler { id: windowTitleHover }
+                }
+            }
+
+            Label {
+                visible: root.windowScoped
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: "#bbbbbb"
+                text: root.tr(root.clickMethod === AC.ClickProfile.SendInputWindow
+                              ? "send_input_details" : "post_message_details")
+            }
+
+            Label {
+                visible: root.deliveryStatus === AC.ClickProfile.InputFailed
+                    || root.deliveryStatus === AC.ClickProfile.WindowUnavailable
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: "#e4ae53"
+                text: root.tr(root.deliveryStatus === AC.ClickProfile.WindowUnavailable
+                              ? "window_unavailable" : "input_failed")
             }
         }
     }

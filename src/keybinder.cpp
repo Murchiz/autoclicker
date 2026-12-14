@@ -101,28 +101,21 @@ bool KeyBinder::nativeEventFilter(const QByteArray& eventType, void* message, qi
     }
 
     const int keyCode = m_hotkeyMap.value(profileId);
-    emitHotkeyState(keyCode, true);
+    if (m_listeningMode != ListeningMode::Window) {
+        emitHotkeyState(keyCode, true);
+    }
     return false;
 }
 
-void KeyBinder::startListeningForTarget(int profileId)
+void KeyBinder::startListening(int profileId, ListeningMode mode)
 {
-    m_isListening = true;
     m_listeningProfileId = profileId;
-    m_isListeningForTarget = true;
-}
-
-void KeyBinder::startListeningForKeybind(int profileId)
-{
-    m_isListening = true;
-    m_listeningProfileId = profileId;
-    m_isListeningForTarget = false;
+    m_listeningMode = mode;
 }
 
 void KeyBinder::stopListening()
 {
-    m_isListening = false;
-    m_listeningProfileId = -1;
+    startListening(-1, ListeningMode::None);
 }
 
 void KeyBinder::registerHotkey(int profileId, int keyCode) {
@@ -169,8 +162,27 @@ LRESULT CALLBACK KeyBinder::keyboardHookProc(int code, WPARAM wParam, LPARAM lPa
         const bool pressed = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
         const bool released = wParam == WM_KEYUP || wParam == WM_SYSKEYUP;
         if (pressed || released) {
-            s_instance->handleKeyEvent(static_cast<int>(info->vkCode), pressed,
-                                       (info->flags & kInjectedKeyboardFlags) != 0);
+            const int keyCode = static_cast<int>(info->vkCode);
+            const bool injected = (info->flags & kInjectedKeyboardFlags) != 0;
+            auto& swallowedKeys = s_instance->m_swallowedWindowPickKeys;
+            if (!injected && swallowedKeys.contains(keyCode)) {
+                if (released) {
+                    swallowedKeys.remove(keyCode);
+                    s_instance->emitHotkeyState(keyCode, false);
+                }
+                return 1;
+            }
+            if (!injected && pressed && s_instance->m_listeningMode == ListeningMode::Window
+                && (keyCode == VK_F8 || keyCode == VK_ESCAPE)) {
+                swallowedKeys.insert(keyCode);
+                if (keyCode == VK_F8) {
+                    emit s_instance->windowPickRequested(s_instance->m_listeningProfileId);
+                } else {
+                    emit s_instance->windowPickCanceled();
+                }
+                return 1;
+            }
+            s_instance->handleKeyEvent(keyCode, pressed, injected);
         }
     }
 
@@ -201,8 +213,10 @@ void KeyBinder::handleKeyEvent(int keyCode, bool pressed, bool injected)
         return;
     }
 
-    if (m_isListening && pressed) {
-        emitDetection(keyCode);
+    if (m_listeningMode != ListeningMode::None && pressed) {
+        if (m_listeningMode != ListeningMode::Window) {
+            emitDetection(keyCode);
+        }
         return;
     }
 
@@ -214,7 +228,7 @@ void KeyBinder::emitDetection(int keyCode)
     const int profileId = m_listeningProfileId;
     const QString keyName = Clicker::keyCodeToString(keyCode);
 
-    if (m_isListeningForTarget) {
+    if (m_listeningMode == ListeningMode::TargetButton) {
         emit targetButtonDetected(profileId, keyCode, keyName);
     } else {
         emit keybindDetected(profileId, keyCode, keyName);
@@ -253,12 +267,15 @@ bool KeyBinder::shouldIgnoreInjectedEvent(int keyCode) const
 
 void KeyBinder::pollHotkeys()
 {
-    if (m_isListening || m_hotkeyIdMap.isEmpty()) {
+    if (m_listeningMode != ListeningMode::None || m_hotkeyIdMap.isEmpty()) {
         return;
     }
 
     for (auto it = m_hotkeyIdMap.cbegin(); it != m_hotkeyIdMap.cend(); ++it) {
         const int keyCode = it.key();
+        if (m_swallowedWindowPickKeys.contains(keyCode)) {
+            continue;
+        }
         const bool pressed = (GetAsyncKeyState(static_cast<int>(keyCode)) & 0x8000) != 0;
         emitHotkeyState(keyCode, pressed);
     }

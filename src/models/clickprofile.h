@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QtQml/qqmlregistration.h>
+#include "clicker.h"
 
 class ClickProfile : public QObject
 {
@@ -26,6 +27,12 @@ public:
         Hold = 1
     };
     Q_ENUM(ClickMode)
+
+    enum ClickMethod { AnyWindow, SendInputWindow, PostMessageWindow };
+    Q_ENUM(ClickMethod)
+
+    enum DeliveryStatus { Ready, WaitingForWindow, InputFailed, WindowUnavailable };
+    Q_ENUM(DeliveryStatus)
 
     explicit ClickProfile(int id, QObject* parent = nullptr);
     ~ClickProfile() override = default;
@@ -58,6 +65,10 @@ public:
     
     bool isActive() const;
     void setIsActive(bool active);
+
+    ClickMethod clickMethod = AnyWindow;
+    DeliveryStatus deliveryStatus = Ready;
+    Clicker::WindowTarget targetWindow;
 
 signals:
     void targetButtonChanged();

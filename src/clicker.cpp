@@ -1,5 +1,104 @@
 #include "clicker.h"
-#include <windows.h>
+#include <climits>
+#include <string>
+
+namespace {
+HWND rootWindow(HWND window)
+{
+    return window ? GetAncestor(window, GA_ROOT) : nullptr;
+}
+
+bool matchesWindow(HWND window, DWORD thread, DWORD process)
+{
+    DWORD currentProcess = 0;
+    return window && thread && GetWindowThreadProcessId(window, &currentProcess) == thread
+        && currentProcess == process;
+}
+
+QString classNameOf(HWND window)
+{
+    wchar_t name[256]{};
+    const int length = GetClassNameW(window, name, 256);
+    return QString::fromWCharArray(name, length);
+}
+
+QString titleOf(HWND window, const QString& windowClass)
+{
+    std::wstring title(GetWindowTextLengthW(window) + 1, L'\0');
+    const int length = GetWindowTextW(window, title.data(), static_cast<int>(title.size()));
+    return length ? QString::fromWCharArray(title.data(), length) : windowClass;
+}
+
+QString executableOf(DWORD pid)
+{
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return {};
+
+    DWORD length = 32768;
+    std::wstring path(length, L'\0');
+    const bool success = QueryFullProcessImageNameW(process, 0, path.data(), &length);
+    CloseHandle(process);
+    return success ? QString::fromWCharArray(path.data(), length) : QString();
+}
+
+BOOL CALLBACK collectWindow(HWND window, LPARAM context)
+{
+    reinterpret_cast<QList<HWND>*>(context)->append(window);
+    return TRUE;
+}
+
+HWND findUniqueWindow(const Clicker::WindowTarget& target, HWND parent = nullptr)
+{
+    QList<HWND> windows;
+    const auto context = reinterpret_cast<LPARAM>(&windows);
+    if (parent) {
+        EnumChildWindows(parent, collectWindow, context);
+    } else if (!EnumWindows(collectWindow, context)) {
+        return nullptr;
+    }
+
+    HWND match = nullptr;
+    for (HWND window : windows) {
+        if (parent) {
+            if (GetDlgCtrlID(window) != target.controlId
+                || classNameOf(window) != target.receiverClass) continue;
+        } else {
+            DWORD pid = 0;
+            if (!IsWindowVisible(window) || !GetWindowThreadProcessId(window, &pid)
+                || pid == GetCurrentProcessId() || classNameOf(window) != target.windowClass
+                || titleOf(window, target.windowClass) != target.title
+                || executableOf(pid).compare(target.executable, Qt::CaseInsensitive) != 0) continue;
+        }
+        // Never choose between indistinguishable windows based on enumeration order.
+        if (match) return nullptr;
+        match = window;
+    }
+    return match;
+}
+
+bool isExtendedKey(int keyCode, UINT scan)
+{
+    // MapVirtualKey may return the unprefixed numpad scan code for navigation keys.
+    return HIBYTE(scan) == 0xE0 || (keyCode >= VK_PRIOR && keyCode <= VK_DOWN)
+        || keyCode == VK_INSERT || keyCode == VK_DELETE || keyCode == VK_DIVIDE
+        || keyCode == VK_RCONTROL || keyCode == VK_RMENU || keyCode == VK_NUMLOCK
+        || keyCode == VK_SNAPSHOT || keyCode == VK_CANCEL;
+}
+
+struct MouseAction {
+    DWORD inputDown, inputUp;
+    UINT messageDown, messageUp;
+    WORD state, xButton = 0;
+};
+
+constexpr MouseAction mouseActions[] = {
+    {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON},
+    {MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON},
+    {MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON},
+    {MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, WM_XBUTTONDOWN, WM_XBUTTONUP, MK_XBUTTON1, XBUTTON1},
+    {MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, WM_XBUTTONDOWN, WM_XBUTTONUP, MK_XBUTTON2, XBUTTON2},
+};
+}
 
 QHash<int, QString> Clicker::s_keyNames;
 QHash<QString, int> Clicker::s_nameToKey;
@@ -237,101 +336,143 @@ int Clicker::stringToKeyCode(const QString& keyName)
     return 0;
 }
 
-void Clicker::performClick(int keyCode)
+Clicker::WindowTarget Clicker::windowTargetAtCursor()
 {
-    if (isMouseButton(keyCode)) {
-        performMouseClick(keyCodeToMouseButton(keyCode));
+    WindowTarget target;
+    POINT point{};
+    if (!GetCursorPos(&point)) {
+        return {};
+    }
+
+    target.receiver = WindowFromPoint(point);
+    target.window = rootWindow(target.receiver);
+    target.windowThread = GetWindowThreadProcessId(target.window, &target.windowProcess);
+    if (!target.windowThread || target.windowProcess == GetCurrentProcessId()
+        || target.window == GetDesktopWindow() || target.window == GetShellWindow()) {
+        return {};
+    }
+    target.receiverThread = GetWindowThreadProcessId(target.receiver, &target.receiverProcess);
+
+    SetLastError(ERROR_SUCCESS);
+    if (!MapWindowPoints(nullptr, target.receiver, &point, 1) && GetLastError() != ERROR_SUCCESS) {
+        return {};
+    }
+    RECT rect{};
+    if (!target.receiverThread || !GetClientRect(target.receiver, &rect) || !PtInRect(&rect, point)
+        || point.x > SHRT_MAX || point.y > SHRT_MAX) {
+        return {};
+    }
+    target.clientPoint = point;
+
+    target.windowClass = classNameOf(target.window);
+    target.title = titleOf(target.window, target.windowClass);
+    target.executable = executableOf(target.windowProcess);
+    if (target.receiver != target.window) {
+        target.receiverClass = classNameOf(target.receiver);
+        if (target.receiverClass.isEmpty()) return {};
+        target.controlId = GetDlgCtrlID(target.receiver);
+    }
+    return target;
+}
+
+bool Clicker::resolveWindow(WindowTarget& target, bool requireReceiver)
+{
+    if (!matchesWindow(target.window, target.windowThread, target.windowProcess)) {
+        target.window = target.receiver = nullptr;
+        if (target.executable.isEmpty() || target.windowClass.isEmpty() || target.title.isEmpty()) {
+            return false;
+        }
+        target.window = findUniqueWindow(target);
+        if (!target.window) return false;
+        target.windowThread = GetWindowThreadProcessId(target.window, &target.windowProcess);
+        if (!target.windowThread) return false;
+    }
+    if (!requireReceiver) return true;
+    if (matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
+        && rootWindow(target.receiver) == target.window) return true;
+
+    target.receiver = target.receiverClass.isEmpty() ? target.window : findUniqueWindow(target, target.window);
+    if (!target.receiver || rootWindow(target.receiver) != target.window) return false;
+    target.receiverThread = GetWindowThreadProcessId(target.receiver, &target.receiverProcess);
+    return target.receiverThread != 0;
+}
+
+Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* target)
+{
+    if (target && !matchesWindow(target->window, target->windowThread, target->windowProcess)) {
+        return ClickResult::TargetUnavailable;
+    }
+    const bool mouse = isMouseButton(keyCode);
+    INPUT inputs[2]{};
+    if (mouse) {
+        const auto& action = mouseActions[keyCodeToMouseButton(keyCode)];
+        inputs[0].type = inputs[1].type = INPUT_MOUSE;
+        inputs[0].mi.dwFlags = action.inputDown;
+        inputs[1].mi.dwFlags = action.inputUp;
+        inputs[0].mi.mouseData = inputs[1].mi.mouseData = action.xButton;
     } else {
-        performKeyPress(keyCode);
-        performKeyRelease(keyCode);
-    }
-}
-
-void Clicker::performKeyPress(int keyCode)
-{
-    if (!isMouseButton(keyCode)) {
-        sendKeyboardInput(keyCode, true);
-    }
-}
-
-void Clicker::performKeyRelease(int keyCode)
-{
-    if (!isMouseButton(keyCode)) {
-        sendKeyboardInput(keyCode, false);
-    }
-}
-
-void Clicker::performMouseClick(MouseButton button)
-{
-    performMouseDown(button);
-    performMouseUp(button);
-}
-
-void Clicker::performMouseDown(MouseButton button)
-{
-    INPUT input = {};
-    input.type = INPUT_MOUSE;
-
-    switch (button) {
-    case LeftButton:
-        input.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-        break;
-    case RightButton:
-        input.mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
-        break;
-    case MiddleButton:
-        input.mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
-        break;
-    case XButton1:
-        input.mi.dwFlags = MOUSEEVENTF_XDOWN;
-        input.mi.mouseData = XBUTTON1;
-        break;
-    case XButton2:
-        input.mi.dwFlags = MOUSEEVENTF_XDOWN;
-        input.mi.mouseData = XBUTTON2;
-        break;
+        const UINT scan = MapVirtualKeyW(keyCode, MAPVK_VK_TO_VSC_EX);
+        inputs[0].type = inputs[1].type = INPUT_KEYBOARD;
+        inputs[0].ki.wVk = inputs[1].ki.wVk = static_cast<WORD>(keyCode);
+        inputs[0].ki.wScan = inputs[1].ki.wScan = LOBYTE(scan);
+        inputs[0].ki.dwFlags = isExtendedKey(keyCode, scan) ? KEYEVENTF_EXTENDEDKEY : 0;
+        inputs[1].ki.dwFlags = inputs[0].ki.dwFlags | KEYEVENTF_KEYUP;
     }
 
-    SendInput(1, &input, sizeof(INPUT));
+    if (target) {
+        GUITHREADINFO gui{sizeof(GUITHREADINFO)};
+        POINT point{};
+        if (GetForegroundWindow() != target->window || !GetCursorPos(&point)
+            || rootWindow(WindowFromPoint(point)) != target->window
+            || !GetGUIThreadInfo(0, &gui)
+            || (mouse && gui.hwndCapture && rootWindow(gui.hwndCapture) != target->window)
+            || (!mouse && gui.hwndFocus && rootWindow(gui.hwndFocus) != target->window)
+            || GetForegroundWindow() != target->window) {
+            return ClickResult::WaitingForWindow;
+        }
+    }
+    return SendInput(2, inputs, sizeof(INPUT)) == 2 ? ClickResult::Sent : ClickResult::Failed;
 }
 
-void Clicker::performMouseUp(MouseButton button)
+Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
 {
-    INPUT input = {};
-    input.type = INPUT_MOUSE;
-
-    switch (button) {
-    case LeftButton:
-        input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-        break;
-    case RightButton:
-        input.mi.dwFlags = MOUSEEVENTF_RIGHTUP;
-        break;
-    case MiddleButton:
-        input.mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
-        break;
-    case XButton1:
-        input.mi.dwFlags = MOUSEEVENTF_XUP;
-        input.mi.mouseData = XBUTTON1;
-        break;
-    case XButton2:
-        input.mi.dwFlags = MOUSEEVENTF_XUP;
-        input.mi.mouseData = XBUTTON2;
-        break;
+    if (!matchesWindow(target.window, target.windowThread, target.windowProcess)
+        || !matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
+        || rootWindow(target.receiver) != target.window) {
+        return ClickResult::TargetUnavailable;
     }
 
-    SendInput(1, &input, sizeof(INPUT));
-}
+    UINT downMessage, upMessage;
+    WPARAM downParam, upParam;
+    LPARAM downData, upData;
+    if (isMouseButton(keyCode)) {
+        RECT rect{};
+        if (!IsIconic(target.window)
+            && (!GetClientRect(target.receiver, &rect) || !PtInRect(&rect, target.clientPoint))) {
+            return ClickResult::Failed;
+        }
+        const auto& action = mouseActions[keyCodeToMouseButton(keyCode)];
+        downMessage = action.messageDown;
+        upMessage = action.messageUp;
+        downParam = MAKEWPARAM(action.state, action.xButton);
+        upParam = MAKEWPARAM(0, action.xButton);
+        downData = upData = MAKELPARAM(target.clientPoint.x, target.clientPoint.y);
+    } else {
+        const UINT scan = MapVirtualKeyExW(keyCode, MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(target.receiverThread));
+        const UINT vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+        const bool alt = keyCode == VK_MENU || keyCode == VK_LMENU || keyCode == VK_RMENU;
+        const bool systemKey = alt || keyCode == VK_F10;
+        downMessage = systemKey ? WM_SYSKEYDOWN : WM_KEYDOWN;
+        upMessage = systemKey ? WM_SYSKEYUP : WM_KEYUP;
+        // WM_KEY* uses the generic virtual key for left/right modifiers.
+        const bool sidedModifier = keyCode >= VK_LSHIFT && keyCode <= VK_RMENU;
+        downParam = upParam = sidedModifier && vk ? vk : static_cast<UINT>(keyCode);
+        const DWORD keyData = 1u | (LOBYTE(scan) << 16) | (isExtendedKey(keyCode, scan) ? 1u << 24 : 0);
+        downData = static_cast<LPARAM>(keyData | (alt ? 1u << 29 : 0));
+        upData = static_cast<LPARAM>(keyData | (3u << 30));
+    }
 
-void Clicker::sendKeyboardInput(WORD vk, bool keyDown)
-{
-    INPUT input = {};
-    input.type = INPUT_KEYBOARD;
-    input.ki.wVk = vk;
-    input.ki.wScan = MapVirtualKey(vk, MAPVK_VK_TO_VSC);
-    input.ki.dwFlags = keyDown ? 0 : KEYEVENTF_KEYUP;
-    input.ki.time = 0;
-    input.ki.dwExtraInfo = 0;
-
-    SendInput(1, &input, sizeof(INPUT));
+    return PostMessageW(target.receiver, downMessage, downParam, downData)
+        && PostMessageW(target.receiver, upMessage, upParam, upData)
+        ? ClickResult::Sent : ClickResult::Failed;
 }
