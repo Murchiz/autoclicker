@@ -12,22 +12,23 @@ class KeyBinder : public QObject, public QAbstractNativeEventFilter
     Q_OBJECT
 
 public:
+    enum class ListeningMode { None, TargetButton, Keybind, Window };
+
     explicit KeyBinder(QObject* parent = nullptr);
     ~KeyBinder() override;
 
     bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) override;
 
-    Q_INVOKABLE void startListeningForTarget(int profileId);
-    Q_INVOKABLE void startListeningForKeybind(int profileId);
-    Q_INVOKABLE void stopListening();
-
-    bool isListening() const { return m_isListening; }
+    void startListening(int profileId, ListeningMode mode);
+    void stopListening();
+    ListeningMode listeningMode() const { return m_listeningMode; }
     int listeningProfileId() const { return m_listeningProfileId; }
-    bool isListeningForTarget() const { return m_isListeningForTarget; }
 
 signals:
     void targetButtonDetected(int profileId, int keyCode, const QString& keyName);
     void keybindDetected(int profileId, int keyCode, const QString& keyName);
+    void windowPickRequested(int profileId);
+    void windowPickCanceled();
     void hotkeyPressed(int profileId);
     void hotkeyReleased(int profileId);
 
@@ -49,9 +50,9 @@ private:
     void registerWindowsHotkey(int profileId, int keyCode);
     void unregisterWindowsHotkey(int profileId);
 
-    bool m_isListening = false;
+    ListeningMode m_listeningMode = ListeningMode::None;
     int m_listeningProfileId = -1;
-    bool m_isListeningForTarget = true;
+    QSet<int> m_swallowedWindowPickKeys;
     QHash<int, int> m_hotkeyMap;
     QHash<int, int> m_hotkeyIdMap;
     QHash<int, int> m_windowsHotkeyByProfile;

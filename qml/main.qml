@@ -15,6 +15,9 @@ Window {
     minimumHeight: 400
     title: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("app_title")
     color: "#1e1e1e"
+    readonly property bool isCapturingInput: AC.AutoClickerController.isListeningForTarget
+        || AC.AutoClickerController.isListeningForKeybind
+    readonly property bool isPickingWindow: AC.AutoClickerController.isPickingWindow
 
     ColumnLayout {
         anchors.fill: parent
@@ -182,7 +185,7 @@ Window {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
-            visible: AC.AutoClickerController.isListeningForTarget || AC.AutoClickerController.isListeningForKeybind
+            visible: root.isCapturingInput
             color: "#3d5a80"
             radius: 6
 
@@ -303,7 +306,7 @@ Window {
     Rectangle {
         anchors.fill: parent
         color: "#80000000"
-        visible: AC.AutoClickerController.isListeningForTarget || AC.AutoClickerController.isListeningForKeybind
+        visible: root.isCapturingInput || root.isPickingWindow
         z: 100
 
         MouseArea {
@@ -312,7 +315,7 @@ Window {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 300
+            width: root.isPickingWindow ? 400 : 300
             implicitHeight: contentColumn.implicitHeight + 40
             color: "#2d2d2d"
             radius: 12
@@ -327,14 +330,17 @@ Window {
 
                 BusyIndicator {
                     Layout.alignment: Qt.AlignHCenter
-                    running: AC.AutoClickerController.isListeningForTarget || AC.AutoClickerController.isListeningForKeybind
+                    running: root.isCapturingInput || root.isPickingWindow
                 }
 
                 Text {
-                    text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("waiting_input")
+                    text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor(
+                              root.isPickingWindow ? "window_pick_instructions" : "waiting_input")
                     font.pixelSize: 16
                     color: "#ffffff"
-                    Layout.alignment: Qt.AlignHCenter
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
                 }
 
                 Button {
