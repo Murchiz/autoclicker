@@ -59,7 +59,6 @@ KeyBinder::KeyBinder(QObject* parent)
     m_hotkeyPollTimer = new QTimer(this);
     m_hotkeyPollTimer->setInterval(8);
     connect(m_hotkeyPollTimer, &QTimer::timeout, this, &KeyBinder::pollHotkeys);
-    m_hotkeyPollTimer->start();
 }
 
 KeyBinder::~KeyBinder()
@@ -101,7 +100,9 @@ bool KeyBinder::nativeEventFilter(const QByteArray& eventType, void* message, qi
     }
 
     const int keyCode = m_hotkeyMap.value(profileId);
-    if (m_listeningMode != ListeningMode::Window) {
+    // With a hook, WM_HOTKEY duplicates the press and loses the injection tag.
+    if (!m_keyboardHook && m_listeningMode == ListeningMode::None
+        && HIWORD(msg->lParam) == keyCode) {
         emitHotkeyState(keyCode, true);
     }
     return false;
@@ -109,6 +110,9 @@ bool KeyBinder::nativeEventFilter(const QByteArray& eventType, void* message, qi
 
 void KeyBinder::startListening(int profileId, ListeningMode mode)
 {
+    ++m_captureGeneration;
+    m_capturePending = false;
+    if (mode != ListeningMode::None) cancelPendingPresses();
     m_listeningProfileId = profileId;
     m_listeningMode = mode;
 }
@@ -118,18 +122,21 @@ void KeyBinder::stopListening()
     startListening(-1, ListeningMode::None);
 }
 
-void KeyBinder::registerHotkey(int profileId, int keyCode) {
+bool KeyBinder::registerHotkey(int profileId, int keyCode) {
+    if (owner(keyCode) != -1 && owner(keyCode) != profileId) return false;
+    unregisterHotkey(profileId);
     if (keyCode == 0) {
-        unregisterHotkey(profileId);
-        return;
+        return true;
     }
-    unregisterWindowsHotkey(profileId);
     m_hotkeyMap[profileId] = keyCode;
     m_hotkeyIdMap[keyCode] = profileId;
     // Mark the key as already pressed so the still-held key
     // doesn't immediately trigger hotkeyPressed after listening ends
-    m_pressedHotkeys.insert(keyCode);
+    if (m_listeningMode == ListeningMode::Keybind || (GetAsyncKeyState(keyCode) & 0x8000))
+        m_pressedHotkeys.insert(keyCode);
     registerWindowsHotkey(profileId, keyCode);
+    updatePolling();
+    return true;
 }
 
 void KeyBinder::unregisterHotkey(int profileId)
@@ -142,6 +149,7 @@ void KeyBinder::unregisterHotkey(int profileId)
     m_hotkeyIdMap.remove(keyCode);
     m_pressedHotkeys.remove(keyCode);
     unregisterWindowsHotkey(profileId);
+    updatePolling();
 }
 
 void KeyBinder::unregisterAllHotkeys()
@@ -153,12 +161,15 @@ void KeyBinder::unregisterAllHotkeys()
     m_hotkeyMap.clear();
     m_hotkeyIdMap.clear();
     m_pressedHotkeys.clear();
+    updatePolling();
 }
 
 LRESULT CALLBACK KeyBinder::keyboardHookProc(int code, WPARAM wParam, LPARAM lParam)
 {
     if (code >= 0 && s_instance) {
         const auto* info = reinterpret_cast<KBDLLHOOKSTRUCT*>(lParam);
+        if (info->dwExtraInfo == Clicker::inputTag)
+            return CallNextHookEx(nullptr, code, wParam, lParam);
         const bool pressed = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
         const bool released = wParam == WM_KEYUP || wParam == WM_SYSKEYUP;
         if (pressed || released) {
@@ -175,11 +186,12 @@ LRESULT CALLBACK KeyBinder::keyboardHookProc(int code, WPARAM wParam, LPARAM lPa
             if (!injected && pressed && s_instance->m_listeningMode == ListeningMode::Window
                 && (keyCode == VK_F8 || keyCode == VK_ESCAPE)) {
                 swallowedKeys.insert(keyCode);
-                if (keyCode == VK_F8) {
-                    emit s_instance->windowPickRequested(s_instance->m_listeningProfileId);
-                } else {
-                    emit s_instance->windowPickCanceled();
-                }
+                auto* binder = s_instance;
+                QMetaObject::invokeMethod(binder, [binder, keyCode, generation = binder->m_captureGeneration] {
+                    if (generation != binder->m_captureGeneration) return;
+                    if (keyCode == VK_F8) emit binder->windowPickRequested(binder->m_listeningProfileId);
+                    else emit binder->windowPickCanceled();
+                }, Qt::QueuedConnection);
                 return 1;
             }
             s_instance->handleKeyEvent(keyCode, pressed, injected);
@@ -193,6 +205,8 @@ LRESULT CALLBACK KeyBinder::mouseHookProc(int code, WPARAM wParam, LPARAM lParam
 {
     if (code >= 0 && s_instance) {
         const auto* info = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
+        if (info->dwExtraInfo == Clicker::inputTag)
+            return CallNextHookEx(nullptr, code, wParam, lParam);
         const int keyCode = mouseMessageToKeyCode(wParam, *info);
         if (keyCode != 0) {
             const bool pressed = isMousePressMessage(wParam);
@@ -209,13 +223,16 @@ LRESULT CALLBACK KeyBinder::mouseHookProc(int code, WPARAM wParam, LPARAM lParam
 
 void KeyBinder::handleKeyEvent(int keyCode, bool pressed, bool injected)
 {
-    if (injected && shouldIgnoreInjectedEvent(keyCode)) {
+    if (injected && m_hotkeyIdMap.contains(keyCode)) {
         return;
     }
 
     if (m_listeningMode != ListeningMode::None && pressed) {
-        if (m_listeningMode != ListeningMode::Window) {
-            emitDetection(keyCode);
+        if (m_listeningMode != ListeningMode::Window && !m_capturePending) {
+            m_capturePending = true;
+            QMetaObject::invokeMethod(this, [this, keyCode, generation = m_captureGeneration] {
+                if (generation == m_captureGeneration) emitDetection(keyCode);
+            }, Qt::QueuedConnection);
         }
         return;
     }
@@ -248,7 +265,11 @@ void KeyBinder::emitHotkeyState(int keyCode, bool pressed)
             return;
         }
         m_pressedHotkeys.insert(keyCode);
-        emit hotkeyPressed(profileId);
+        updatePolling();
+        QMetaObject::invokeMethod(this, [this, profileId, keyCode, generation = m_pressGeneration] {
+            if (generation == m_pressGeneration && owner(keyCode) == profileId)
+                emit hotkeyPressed(profileId);
+        }, Qt::QueuedConnection);
         return;
     }
 
@@ -257,22 +278,28 @@ void KeyBinder::emitHotkeyState(int keyCode, bool pressed)
     }
 
     m_pressedHotkeys.remove(keyCode);
-    emit hotkeyReleased(profileId);
+    updatePolling();
+    QMetaObject::invokeMethod(this, [this, profileId, keyCode] {
+        if (owner(keyCode) == profileId) emit hotkeyReleased(profileId);
+    }, Qt::QueuedConnection);
 }
 
-bool KeyBinder::shouldIgnoreInjectedEvent(int keyCode) const
+void KeyBinder::updatePolling()
 {
-    return m_hotkeyIdMap.contains(keyCode);
+    // Hooks handle normal transitions. Recover missed releases while held,
+    // or poll for presses too if Windows refused a hook.
+    const bool needed = !m_pressedHotkeys.isEmpty() || (!hooksReady() && !m_hotkeyIdMap.isEmpty());
+    if (needed && !m_hotkeyPollTimer->isActive()) m_hotkeyPollTimer->start();
+    if (!needed) m_hotkeyPollTimer->stop();
 }
 
 void KeyBinder::pollHotkeys()
 {
-    if (m_listeningMode != ListeningMode::None || m_hotkeyIdMap.isEmpty()) {
-        return;
-    }
-
     for (auto it = m_hotkeyIdMap.cbegin(); it != m_hotkeyIdMap.cend(); ++it) {
         const int keyCode = it.key();
+        const bool hooked = Clicker::isMouseButton(keyCode) ? m_mouseHook != nullptr : m_keyboardHook != nullptr;
+        if (!m_pressedHotkeys.contains(keyCode) && (hooked || m_listeningMode != ListeningMode::None))
+            continue;
         if (m_swallowedWindowPickKeys.contains(keyCode)) {
             continue;
         }

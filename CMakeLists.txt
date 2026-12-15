@@ -60,6 +60,7 @@ qt_add_qml_module(${PROJECT_NAME}
     QML_FILES
         qml/main.qml
         qml/ClickProfileItem.qml
+        qml/IntervalField.qml
     SOURCES
         src/autoclickercontroller.h src/autoclickercontroller.cpp
         src/translationmanager.h src/translationmanager.cpp
@@ -95,4 +96,9 @@ qt_generate_deploy_qml_app_script(
 )
 
 install(SCRIPT ${deploy_script})
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
 

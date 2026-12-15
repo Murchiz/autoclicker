@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Window
 import AutoClicker as AC
@@ -18,6 +18,24 @@ Window {
     readonly property bool isCapturingInput: AC.AutoClickerController.isListeningForTarget
         || AC.AutoClickerController.isListeningForKeybind
     readonly property bool isPickingWindow: AC.AutoClickerController.isPickingWindow
+    property string notice: ""
+
+    Timer {
+        id: dismiss
+        interval: 5000
+        onTriggered: root.notice = ""
+    }
+    Connections {
+        target: AC.AutoClickerController
+        function onKeybindConflict(rowNumber) {
+            root.notice = AC.TranslationManager.textFor("conflict").arg(rowNumber)
+            dismiss.restart()
+        }
+        function onWindowPickFailed() {
+            root.notice = AC.TranslationManager.textFor("pick_failed")
+            dismiss.restart()
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -181,6 +199,15 @@ Window {
             }
         }
 
+        Label {
+            Layout.fillWidth: true
+            visible: text !== ""
+            color: "#e4ae53"
+            wrapMode: Text.WordWrap
+            text: root.notice || (AC.AutoClickerController.hooksReady ? ""
+                : AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("hooks_failed"))
+        }
+
         // Instructions banner
         Rectangle {
             Layout.fillWidth: true
@@ -290,12 +317,20 @@ Window {
             Layout.preferredHeight: 35
             color: "transparent"
 
+            Button {
+                id: stopAll
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("stop_all")
+                onClicked: AC.AutoClickerController.stopAll()
+            }
             Text {
-                anchors.centerIn: parent
+                anchors.left: parent.left
+                anchors.right: stopAll.left
+                anchors.verticalCenter: parent.verticalCenter
                 text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("footer_hint")
                 font.pixelSize: 12
                 color: "#666666"
-                width: footerRect.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
             }

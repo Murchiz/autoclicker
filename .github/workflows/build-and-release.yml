@@ -111,6 +111,9 @@ jobs:
         run: |
           cmake --build --preset cmake-release --parallel
 
+      - name: Run controller tests
+        run: ctest --test-dir build/cmake-release --output-on-failure
+
       - name: Install and Deploy Self-Contained Bundle
         shell: pwsh
         run: |

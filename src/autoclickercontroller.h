@@ -18,6 +18,7 @@ class AutoClickerController : public QAbstractListModel {
     Q_PROPERTY(bool isListeningForTarget READ isListeningForTarget NOTIFY isListeningChanged)
     Q_PROPERTY(bool isListeningForKeybind READ isListeningForKeybind NOTIFY isListeningChanged)
     Q_PROPERTY(bool isPickingWindow READ isPickingWindow NOTIFY isListeningChanged)
+    Q_PROPERTY(bool hooksReady READ hooksReady CONSTANT)
 
 public:
     enum Roles {
@@ -26,9 +27,9 @@ public:
         TargetButtonCodeRole,
         KeybindRole,
         KeybindCodeRole,
-        FrequencyRole,
-        RandomFrequencyEnabledRole,
-        MaxFrequencyRole,
+        IntervalSecondsRole,
+        RandomIntervalEnabledRole,
+        MaxIntervalSecondsRole,
         ModeRole,
         IsActiveRole,
         ClickMethodRole,
@@ -46,6 +47,7 @@ public:
 
     // Property getters
     int profileCount() const { return m_profiles.size(); }
+    bool hooksReady() const { return m_keyBinder->hooksReady(); }
     int listeningProfileId() const { return m_keyBinder->listeningProfileId(); }
     bool isListeningForTarget() const { return m_keyBinder->listeningMode() == KeyBinder::ListeningMode::TargetButton; }
     bool isListeningForKeybind() const { return m_keyBinder->listeningMode() == KeyBinder::ListeningMode::Keybind; }
@@ -53,19 +55,23 @@ public:
 
     // QML invokable methods
     Q_INVOKABLE void addProfile();
+    Q_INVOKABLE void duplicateProfile(int profileId);
+    Q_INVOKABLE void stopAll();
     Q_INVOKABLE void removeProfile(int profileId);
     Q_INVOKABLE void startListeningForTarget(int profileId);
     Q_INVOKABLE void startListeningForKeybind(int profileId);
     Q_INVOKABLE void startPickingWindow(int profileId);
     Q_INVOKABLE void stopListening();
-    Q_INVOKABLE void setFrequency(int profileId, double frequency);
-    Q_INVOKABLE void setRandomFrequencyEnabled(int profileId, bool enabled);
-    Q_INVOKABLE void setMaxFrequency(int profileId, double frequency);
+    Q_INVOKABLE void setIntervalSeconds(int profileId, double intervalSeconds);
+    Q_INVOKABLE void setRandomIntervalEnabled(int profileId, bool enabled);
+    Q_INVOKABLE void setMaxIntervalSeconds(int profileId, double intervalSeconds);
     Q_INVOKABLE void setMode(int profileId, int mode);
     Q_INVOKABLE void setClickMethod(int profileId, int method);
     Q_INVOKABLE void toggleProfile(int profileId);
 
 signals:
+    void keybindConflict(int rowNumber);
+    void windowPickFailed();
     void profileCountChanged();
     void listeningProfileIdChanged();
     void isListeningChanged();
@@ -81,12 +87,13 @@ private:
     Clicker* m_clicker;
     KeyBinder* m_keyBinder;
     QList<ClickProfile*> m_profiles;
-    QHash<int, QTimer*> m_timers;
+    QTimer m_saveTimer;
     int m_nextProfileId = 1;
 
     ClickProfile* findProfile(int profileId);
     void startListening(int profileId, KeyBinder::ListeningMode mode);
-    void createClickTimer(ClickProfile* profile);
+    ClickProfile* appendProfile();
+    void startProfile(ClickProfile* profile);
     bool prepareStart(ClickProfile* profile);
     void stopProfile(ClickProfile* profile, ClickProfile::DeliveryStatus status = ClickProfile::Ready);
     void runClick(ClickProfile* profile);

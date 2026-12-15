@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import AutoClicker as AC
 
@@ -21,9 +21,9 @@ Rectangle {
     required property int targetButtonCode
     required property string keybind
     required property int keybindCode
-    required property double frequency
-    required property bool randomFrequencyEnabled
-    required property double maxFrequency
+    required property double intervalSeconds
+    required property bool randomIntervalEnabled
+    required property double maxIntervalSeconds
     required property int mode
     required property bool isActive
     required property int clickMethod
@@ -31,7 +31,7 @@ Rectangle {
     required property int deliveryStatus
     readonly property int controlHeight: 36
     readonly property int labelHeight: 16
-    readonly property int secondaryRowGap: root.randomFrequencyEnabled ? 18 : 16
+    readonly property int secondaryRowGap: root.randomIntervalEnabled ? 18 : 16
     readonly property bool windowScoped: root.clickMethod !== AC.ClickProfile.AnyWindow
     readonly property bool waitingForWindow: root.deliveryStatus === AC.ClickProfile.WaitingForWindow
     readonly property color statusColor: root.waitingForWindow ? "#e4ae53" : root.isActive ? "#4CAF50" : "#888888"
@@ -41,30 +41,27 @@ Rectangle {
         return AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor(key);
     }
 
-    function normalizedFrequencyText(value) {
-        return Number(value).toFixed(2);
-    }
-
-    function commitFrequency() {
-        const parsed = Number.parseFloat(frequencyField.text.replace(",", "."));
-        if (Number.isNaN(parsed) || parsed <= 0) {
-            frequencyField.text = root.normalizedFrequencyText(root.frequency);
-            return;
+    component KeyButton: Button {
+        id: keyButton
+        required property string value
+        required property string prompt
+        Layout.fillWidth: true
+        Layout.preferredHeight: root.controlHeight
+        text: value || prompt
+        font.bold: value !== ""
+        background: Rectangle {
+            radius: 6
+            color: keyButton.hovered ? "#3d5a80" : "#3a3a3a"
+            border.color: keyButton.value ? "#5a9fd4" : "#555555"
+            border.width: 2
         }
-        const clamped = Math.max(0.01, Math.min(100.0, parsed));
-        frequencyField.text = root.normalizedFrequencyText(clamped);
-        AC.AutoClickerController.setFrequency(root.profileId, clamped);
-    }
-
-    function commitMaxFrequency() {
-        const parsed = Number.parseFloat(maxFrequencyField.text.replace(",", "."));
-        if (Number.isNaN(parsed) || parsed <= 0) {
-            maxFrequencyField.text = root.normalizedFrequencyText(root.maxFrequency);
-            return;
+        contentItem: Label {
+            text: keyButton.text
+            color: keyButton.value ? "#ffffff" : "#aaaaaa"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
         }
-        const clamped = Math.max(root.frequency, Math.min(100.0, parsed));
-        maxFrequencyField.text = root.normalizedFrequencyText(clamped);
-        AC.AutoClickerController.setMaxFrequency(root.profileId, clamped);
     }
 
     MouseArea {
@@ -122,27 +119,10 @@ Rectangle {
                     color: "#888888"
                     verticalAlignment: Text.AlignVCenter
                 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.controlHeight
-                    color: targetArea.containsMouse || (AC.AutoClickerController.isListeningForTarget && AC.AutoClickerController.listeningProfileId === root.profileId) ? "#3d5a80" : "#3a3a3a"
-                    radius: 6
-                    border.color: root.targetButton !== "" ? "#5a9fd4" : "#555555"
-                    border.width: 2
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.targetButton !== "" ? root.targetButton : (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("set_target"))
-                        font.pixelSize: 13
-                        color: root.targetButton !== "" ? "#ffffff" : "#777777"
-                        font.bold: root.targetButton !== ""
-                    }
-                    MouseArea {
-                        id: targetArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: AC.AutoClickerController.startListeningForTarget(root.profileId)
-                    }
+                KeyButton {
+                    value: root.targetButton
+                    prompt: root.tr("set_target")
+                    onClicked: AC.AutoClickerController.startListeningForTarget(root.profileId)
                 }
 
                 Item {
@@ -156,27 +136,10 @@ Rectangle {
                     color: "#888888"
                     verticalAlignment: Text.AlignVCenter
                 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: root.controlHeight
-                    color: keybindArea.containsMouse || (AC.AutoClickerController.isListeningForKeybind && AC.AutoClickerController.listeningProfileId === root.profileId) ? "#3d5a80" : "#3a3a3a"
-                    radius: 6
-                    border.color: root.keybind !== "" ? "#5a9fd4" : "#555555"
-                    border.width: 2
-                    Text {
-                        anchors.centerIn: parent
-                        text: root.keybind !== "" ? root.keybind : (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("set_keybind"))
-                        font.pixelSize: 13
-                        color: root.keybind !== "" ? "#ffffff" : "#777777"
-                        font.bold: root.keybind !== ""
-                    }
-                    MouseArea {
-                        id: keybindArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: AC.AutoClickerController.startListeningForKeybind(root.profileId)
-                    }
+                KeyButton {
+                    value: root.keybind
+                    prompt: root.tr("set_keybind")
+                    onClicked: AC.AutoClickerController.startListeningForKeybind(root.profileId)
                 }
             }
 
@@ -188,88 +151,18 @@ Rectangle {
 
                 Text {
                     Layout.preferredHeight: root.labelHeight
-                    text: root.randomFrequencyEnabled ? (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("min_frequency_sec")) : (AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("frequency_sec"))
+                    text: root.tr(root.randomIntervalEnabled ? "min_frequency_sec" : "frequency_sec")
+                    ToolTip.visible: intervalHover.hovered
+                    ToolTip.text: root.tr("cps").arg((1 / root.intervalSeconds).toFixed(2))
+                    HoverHandler { id: intervalHover }
                     font.pixelSize: 11
                     color: "#888888"
                     verticalAlignment: Text.AlignVCenter
                 }
-                Rectangle {
+                IntervalField {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.controlHeight
-                    color: "#3a3a3a"
-                    radius: 6
-                    border.color: frequencyField.activeFocus ? "#5a9fd4" : "#555555"
-                    border.width: 1
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 2
-                        spacing: 2
-                        TextField {
-                            id: frequencyField
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            text: root.normalizedFrequencyText(root.frequency)
-                            validator: RegularExpressionValidator {
-                                regularExpression: /^\d{0,3}[.,]?\d{0,2}$/
-                            }
-                            color: "#ffffff"
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            selectByMouse: true
-                            background: Item {}
-                            onEditingFinished: {
-                                root.commitFrequency();
-                                frequencyField.focus = false;
-                            }
-                        }
-                        ColumnLayout {
-                            Layout.preferredWidth: 24
-                            Layout.fillHeight: true
-                            spacing: 1
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                color: incArea.pressed ? "#4CAF50" : (incArea.containsMouse ? "#45a049" : "#454545")
-                                radius: 3
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "+"
-                                    font.pixelSize: 11
-                                    color: "#ffffff"
-                                }
-                                MouseArea {
-                                    id: incArea
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: {
-                                        frequencyField.text = root.normalizedFrequencyText(Math.min(100.0, root.frequency + 0.05));
-                                        root.commitFrequency();
-                                    }
-                                }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                color: decArea.pressed ? "#cc4444" : (decArea.containsMouse ? "#aa3333" : "#454545")
-                                radius: 3
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "-"
-                                    font.pixelSize: 11
-                                    color: "#ffffff"
-                                }
-                                MouseArea {
-                                    id: decArea
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    onClicked: {
-                                        frequencyField.text = root.normalizedFrequencyText(Math.max(0.01, root.frequency - 0.05));
-                                        root.commitFrequency();
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    seconds: root.intervalSeconds
+                    onEdited: value => AC.AutoClickerController.setIntervalSeconds(root.profileId, value)
                 }
 
                 Item {
@@ -287,12 +180,12 @@ Rectangle {
                             Layout.preferredWidth: 14
                             Layout.preferredHeight: 14
                             radius: 3
-                            color: root.randomFrequencyEnabled ? "#4CAF50" : "#2f2f2f"
-                            border.color: root.randomFrequencyEnabled ? "#4CAF50" : "#666666"
+                            color: root.randomIntervalEnabled ? "#4CAF50" : "#2f2f2f"
+                            border.color: root.randomIntervalEnabled ? "#4CAF50" : "#666666"
 
                             Text {
                                 anchors.centerIn: parent
-                                text: root.randomFrequencyEnabled ? "v" : ""
+                                text: root.randomIntervalEnabled ? "v" : ""
                                 font.pixelSize: 9
                                 color: "#ffffff"
                             }
@@ -310,12 +203,12 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: AC.AutoClickerController.setRandomFrequencyEnabled(root.profileId, !root.randomFrequencyEnabled)
+                        onClicked: AC.AutoClickerController.setRandomIntervalEnabled(root.profileId, !root.randomIntervalEnabled)
                     }
                 }
 
                 ColumnLayout {
-                    visible: root.randomFrequencyEnabled
+                    visible: root.randomIntervalEnabled
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
@@ -325,83 +218,11 @@ Rectangle {
                         color: "#888888"
                         verticalAlignment: Text.AlignVCenter
                     }
-                    Rectangle {
+                    IntervalField {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: root.controlHeight
-                        color: "#3a3a3a"
-                        radius: 6
-                        border.color: maxFrequencyField.activeFocus ? "#5a9fd4" : "#555555"
-                        border.width: 1
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 2
-                            spacing: 2
-                            TextField {
-                                id: maxFrequencyField
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                text: root.normalizedFrequencyText(root.maxFrequency)
-                                validator: RegularExpressionValidator {
-                                    regularExpression: /^\d{0,3}[.,]?\d{0,2}$/
-                                }
-                                color: "#ffffff"
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                selectByMouse: true
-                                background: Item {}
-                                onEditingFinished: {
-                                    root.commitMaxFrequency();
-                                    maxFrequencyField.focus = false;
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.preferredWidth: 24
-                                Layout.fillHeight: true
-                                spacing: 1
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    color: mIncArea.pressed ? "#4CAF50" : (mIncArea.containsMouse ? "#45a049" : "#454545")
-                                    radius: 3
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: "+"
-                                        font.pixelSize: 11
-                                        color: "#ffffff"
-                                    }
-                                    MouseArea {
-                                        id: mIncArea
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            maxFrequencyField.text = root.normalizedFrequencyText(Math.min(100.0, root.maxFrequency + 0.05));
-                                            root.commitMaxFrequency();
-                                        }
-                                    }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    color: mDecArea.pressed ? "#cc4444" : (mDecArea.containsMouse ? "#aa3333" : "#454545")
-                                    radius: 3
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: "-"
-                                        font.pixelSize: 11
-                                        color: "#ffffff"
-                                    }
-                                    MouseArea {
-                                        id: mDecArea
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onClicked: {
-                                            maxFrequencyField.text = root.normalizedFrequencyText(Math.max(root.frequency, root.maxFrequency - 0.05));
-                                            root.commitMaxFrequency();
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        seconds: root.maxIntervalSeconds
+                        minimum: root.intervalSeconds
+                        onEdited: value => AC.AutoClickerController.setMaxIntervalSeconds(root.profileId, value)
                     }
                 }
             }
@@ -492,18 +313,7 @@ Rectangle {
                                 color: root.statusColor
                                 Layout.alignment: Qt.AlignHCenter
 
-                                SequentialAnimation on color {
-                                    running: root.isActive && !root.waitingForWindow
-                                    loops: Animation.Infinite
-                                    ColorAnimation {
-                                        to: "#4CAF50"
-                                        duration: 500
-                                    }
-                                    ColorAnimation {
-                                        to: "#81C784"
-                                        duration: 500
-                                    }
-                                }
+
                             }
                             Text {
                                 text: root.tr(root.waitingForWindow ? "waiting_for_window" : root.isActive ? "active" : "inactive")
@@ -614,6 +424,10 @@ Rectangle {
                     ToolTip.text: root.targetWindowTitle
                     HoverHandler { id: windowTitleHover }
                 }
+                Button {
+                    text: root.tr("duplicate")
+                    onClicked: AC.AutoClickerController.duplicateProfile(root.profileId)
+                }
             }
 
             Label {
@@ -637,15 +451,5 @@ Rectangle {
         }
     }
 
-    Connections {
-        target: root
-        function onFrequencyChanged() {
-            if (!frequencyField.activeFocus)
-                frequencyField.text = root.normalizedFrequencyText(root.frequency);
-        }
-        function onMaxFrequencyChanged() {
-            if (!maxFrequencyField.activeFocus)
-                maxFrequencyField.text = root.normalizedFrequencyText(root.maxFrequency);
-        }
-    }
+
 }
