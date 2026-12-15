@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include <QString>
 #include <QtQml/qqmlregistration.h>
 #include "clicker.h"
@@ -15,9 +16,9 @@ class ClickProfile : public QObject
     Q_PROPERTY(int targetButtonCode READ targetButtonCode WRITE setTargetButtonCode NOTIFY targetButtonChanged)
     Q_PROPERTY(QString keybind READ keybind WRITE setKeybind NOTIFY keybindChanged)
     Q_PROPERTY(int keybindCode READ keybindCode WRITE setKeybindCode NOTIFY keybindChanged)
-    Q_PROPERTY(double frequency READ frequency WRITE setFrequency NOTIFY frequencyChanged)
-    Q_PROPERTY(bool randomFrequencyEnabled READ randomFrequencyEnabled WRITE setRandomFrequencyEnabled NOTIFY randomFrequencyEnabledChanged)
-    Q_PROPERTY(double maxFrequency READ maxFrequency WRITE setMaxFrequency NOTIFY maxFrequencyChanged)
+    Q_PROPERTY(double intervalSeconds READ intervalSeconds WRITE setIntervalSeconds NOTIFY intervalSecondsChanged)
+    Q_PROPERTY(bool randomIntervalEnabled READ randomIntervalEnabled WRITE setRandomIntervalEnabled NOTIFY randomIntervalEnabledChanged)
+    Q_PROPERTY(double maxIntervalSeconds READ maxIntervalSeconds WRITE setMaxIntervalSeconds NOTIFY maxIntervalSecondsChanged)
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
     Q_PROPERTY(bool isActive READ isActive WRITE setIsActive NOTIFY isActiveChanged)
 
@@ -51,14 +52,14 @@ public:
     int keybindCode() const;
     void setKeybindCode(int code);
     
-    double frequency() const;
-    void setFrequency(double freq);
+    double intervalSeconds() const;
+    void setIntervalSeconds(double freq);
 
-    bool randomFrequencyEnabled() const;
-    void setRandomFrequencyEnabled(bool enabled);
+    bool randomIntervalEnabled() const;
+    void setRandomIntervalEnabled(bool enabled);
 
-    double maxFrequency() const;
-    void setMaxFrequency(double freq);
+    double maxIntervalSeconds() const;
+    void setMaxIntervalSeconds(double freq);
     
     int mode() const;
     void setMode(int newMode);
@@ -69,13 +70,14 @@ public:
     ClickMethod clickMethod = AnyWindow;
     DeliveryStatus deliveryStatus = Ready;
     Clicker::WindowTarget targetWindow;
+    QTimer clickTimer;
 
 signals:
     void targetButtonChanged();
     void keybindChanged();
-    void frequencyChanged();
-    void randomFrequencyEnabledChanged();
-    void maxFrequencyChanged();
+    void intervalSecondsChanged();
+    void randomIntervalEnabledChanged();
+    void maxIntervalSecondsChanged();
     void modeChanged();
     void isActiveChanged();
 
@@ -85,9 +87,9 @@ private:
     int m_targetButtonCode = 0;
     QString m_keybind;
     int m_keybindCode = 0;
-    double m_frequency = 1.0;
-    bool m_randomFrequencyEnabled = false;
-    double m_maxFrequency = 1.0;
+    double m_intervalSeconds = 1.0;
+    bool m_randomIntervalEnabled = false;
+    double m_maxIntervalSeconds = 1.0;
     int m_mode = Toggle;
     bool m_isActive = false;
 };

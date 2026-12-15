@@ -5,7 +5,7 @@ A modern autoclicker application built with C++ and Qt/QML featuring a clean, da
 ## Features
 
 - **Flexible Button Selection**: Choose any mouse button or keyboard key for autoclicking by simply pressing it once
-- **Customizable Click Frequency**: Set click intervals and enable random frequency variation between min/max values
+- **Customizable Click Interval**: Set a fixed interval or randomize it between minimum and maximum values
 - **Two Activation Modes**:
   - **Toggle Mode**: Press the keybind once to start, press again to stop
   - **Hold Mode**: Clicks only while the keybind is held down
@@ -30,10 +30,13 @@ A modern autoclicker application built with C++ and Qt/QML featuring a clean, da
 3. **Configure the Profile**:
    - **Target Button**: Click the "Click to set" button and press any key or mouse button to select what will be autoclicked
    - **Keybind**: Click the "Click to set" button and press any key or mouse button to set the activation keybind
-   - **Frequency**: Use the spinbox to set the click interval in seconds
+   - **Interval**: Enter 0.01–100 seconds. Hover over the interval label for the maximum clicks per second.
    - **Mode**: Choose between Toggle or Hold mode
    - **Send input to**: Leave it on **Any window** for the original unrestricted behavior, or select `SendInput` or `PostMessageW`. Click **Pick window**, hover over the spot or control inside the desired window, and press **F8**. Press **Esc** to cancel.
 4. **Activate**: Press your configured keybind to start/stop (Toggle) or hold (Hold) autoclicking
+
+Keybinds are unique. **Duplicate** copies the settings without the keybind and starts stopped. For older saved profiles sharing a key, the first keeps it. Recording a new target or keybind stops that profile. **Stop all** stops all running profiles.
+
 > For games with anti-cheat or input protection (e.g., Genshin Impact), run the application as administrator.
 
 ### Window-targeting methods
@@ -58,12 +61,38 @@ cmake --build --preset cmake-release
 cmake --build --preset cmake-release-install
 ```
 
+## Tests and performance comparison
+
+Run in a Developer PowerShell with MSVC, Ninja, Qt 6 (including Qt Test and Quick Controls), and Qt's `bin` directory on `PATH`. The normal build includes tests unless configured with `-DBUILD_TESTING=OFF`.
+
+```powershell
+ctest --test-dir build/cmake-release --output-on-failure
+.\build\cmake-release\tests\performance.exe
+```
+
+For a side-by-side Release comparison, compile the same benchmark against the original backend and the current sources. The optional summary script requires Node.js:
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+git archive --format=zip -o build/before.zip 99b37c86255a56a73f8a6a7fad8056ea4bd6b8a0 src
+Expand-Archive build/before.zip build/before -Force
+cmake --preset cmake-release "-DBASELINE_SRC:PATH=$PWD/build/before/src" -DBUILD_TESTING=ON
+cmake --build --preset cmake-release --target performance_before performance
+node tests/compare.mjs build/cmake-release 3
+```
+
+The script alternates execution order, prints medians and percentage changes, and writes raw samples to `build/cmake-release/performance.csv`. Clear the optional baseline with `cmake --preset cmake-release -UBASELINE_SRC` before removing the extracted sources.
+
+The benchmark runs the Qt backend idle for 10 seconds, then schedules one profile at 10 ms for 5 seconds, then measures loading 10 profiles, changing a setting 200 times and closing with a final flush. It uses isolated temporary INI settings and intercepts Windows hooks, hotkey registration and input delivery. No desktop clicks are sent. It measures scheduling and persistence, not GUI rendering, Windows input delivery or registry performance.
+
+`cpu_ms` is process kernel + user time from `GetProcessTimes`; `core_pct` is relative to one logical CPU. Zero can mean below the counter resolution. Compare CPU time and elapsed time for edits, not CPU percentage alone. `polls` counts hotkey timer callbacks, not all OS wakeups. `clicks` and `mean_interval_ms` check that less CPU work didn't come from skipping clicks. Run on a quiet machine; timing and CPU figures are diagnostic rather than CI thresholds.
+
 ## Architecture
 
 - **Clicker**: Handles keyboard and mouse input with `SendInput` and `PostMessageW`, including window matching and client coordinates. Maintains the virtual key map.
 - **KeyBinder**: Implements `QAbstractNativeEventFilter` to capture global keyboard and mouse events. Uses `RegisterHotKey` and low-level hooks for all types of input.
-- **AutoClickerController**: `QAbstractListModel` exposing profile data to QML. Manages timers for each active profile.
-- **ClickProfile**: Data model representing a single autoclick configuration with properties for target button, keybind, frequency, and mode.
+- **AutoClickerController**: `QAbstractListModel` exposing profiles to QML. Schedules clicks, batches settings writes after 250 ms of inactivity and flushes pending edits on normal shutdown.
+- **ClickProfile**: Owns its precise single-shot timer and validates click intervals. Saved settings retain the original frequency keys for compatibility.
 
 ## License
 

@@ -23,14 +23,15 @@ AutoClickerController::AutoClickerController(QObject* parent)
 
     loadProfiles();
 
-    // Persist edits from the model used by QML, not a shutdown snapshot that
-    // can overwrite newer settings or be skipped when the process exits.
-    connect(this, &AutoClickerController::profileCountChanged, this, &AutoClickerController::saveProfiles);
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(250);
+    connect(&m_saveTimer, &QTimer::timeout, this, &AutoClickerController::saveProfiles);
+    connect(this, &AutoClickerController::profileCountChanged, this, [this] { m_saveTimer.start(); });
     connect(this, &QAbstractItemModel::dataChanged, this,
             [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
         for (int role : roles) {
             if (role != IsActiveRole && role != DeliveryStatusRole) {
-                saveProfiles();
+                m_saveTimer.start();
                 break;
             }
         }
@@ -39,14 +40,12 @@ AutoClickerController::AutoClickerController(QObject* parent)
 
 AutoClickerController::~AutoClickerController()
 {
-    qDeleteAll(m_profiles);
-    qDeleteAll(m_timers);
+    if (m_saveTimer.isActive()) saveProfiles();
 }
 
 int AutoClickerController::rowCount(const QModelIndex& parent) const
 {
-    Q_UNUSED(parent)
-    return m_profiles.size();
+    return parent.isValid() ? 0 : profileCount();
 }
 
 QVariant AutoClickerController::data(const QModelIndex& index, int role) const
@@ -68,12 +67,12 @@ QVariant AutoClickerController::data(const QModelIndex& index, int role) const
         return profile->keybind();
     case KeybindCodeRole:
         return profile->keybindCode();
-    case FrequencyRole:
-        return profile->frequency();
-    case RandomFrequencyEnabledRole:
-        return profile->randomFrequencyEnabled();
-    case MaxFrequencyRole:
-        return profile->maxFrequency();
+    case IntervalSecondsRole:
+        return profile->intervalSeconds();
+    case RandomIntervalEnabledRole:
+        return profile->randomIntervalEnabled();
+    case MaxIntervalSecondsRole:
+        return profile->maxIntervalSeconds();
     case ModeRole:
         return profile->mode();
     case IsActiveRole:
@@ -97,9 +96,9 @@ QHash<int, QByteArray> AutoClickerController::roleNames() const
     roles[TargetButtonCodeRole] = "targetButtonCode";
     roles[KeybindRole] = "keybind";
     roles[KeybindCodeRole] = "keybindCode";
-    roles[FrequencyRole] = "frequency";
-    roles[RandomFrequencyEnabledRole] = "randomFrequencyEnabled";
-    roles[MaxFrequencyRole] = "maxFrequency";
+    roles[IntervalSecondsRole] = "intervalSeconds";
+    roles[RandomIntervalEnabledRole] = "randomIntervalEnabled";
+    roles[MaxIntervalSecondsRole] = "maxIntervalSeconds";
     roles[ModeRole] = "mode";
     roles[IsActiveRole] = "isActive";
     roles[ClickMethodRole] = "clickMethod";
@@ -110,11 +109,25 @@ QHash<int, QByteArray> AutoClickerController::roleNames() const
 
 void AutoClickerController::addProfile()
 {
+    duplicateProfile(-1);
+}
+
+void AutoClickerController::duplicateProfile(int profileId)
+{
+    auto* source = findProfile(profileId);
+    if (profileId != -1 && !source) return;
     beginInsertRows(QModelIndex(), m_profiles.size(), m_profiles.size());
-    
-    ClickProfile* profile = new ClickProfile(m_nextProfileId++, this);
-    m_profiles.append(profile);
-    createClickTimer(profile);
+    auto* profile = appendProfile();
+    if (source) {
+        profile->setTargetButton(source->targetButton());
+        profile->setTargetButtonCode(source->targetButtonCode());
+        profile->setIntervalSeconds(source->intervalSeconds());
+        profile->setMaxIntervalSeconds(source->maxIntervalSeconds());
+        profile->setRandomIntervalEnabled(source->randomIntervalEnabled());
+        profile->setMode(source->mode());
+        profile->clickMethod = source->clickMethod;
+        profile->targetWindow = source->targetWindow;
+    }
     
     endInsertRows();
     emit profileCountChanged();
@@ -132,12 +145,6 @@ void AutoClickerController::removeProfile(int profileId)
 
     if (index < 0) return;
 
-    // Stop and remove timer
-    if (m_timers.contains(profileId)) {
-        m_timers[profileId]->stop();
-        delete m_timers.take(profileId);
-    }
-    
     // Unregister hotkey
     m_keyBinder->unregisterHotkey(profileId);
     
@@ -166,13 +173,14 @@ void AutoClickerController::startPickingWindow(int profileId)
     ClickProfile* profile = findProfile(profileId);
     if (!profile || profile->clickMethod == ClickProfile::AnyWindow) return;
 
-    stopProfile(profile);
     startListening(profileId, KeyBinder::ListeningMode::Window);
 }
 
 void AutoClickerController::startListening(int profileId, KeyBinder::ListeningMode mode)
 {
-    if (!findProfile(profileId)) return;
+    auto* profile = findProfile(profileId);
+    if (!profile) return;
+    stopProfile(profile);
 
     m_keyBinder->startListening(profileId, mode);
     emit listeningProfileIdChanged();
@@ -186,56 +194,40 @@ void AutoClickerController::stopListening()
     emit isListeningChanged();
 }
 
-void AutoClickerController::setFrequency(int profileId, double frequency)
+void AutoClickerController::setIntervalSeconds(int profileId, double intervalSeconds)
 {
     ClickProfile* profile = findProfile(profileId);
     if (!profile) return;
     
-    profile->setFrequency(frequency);
-    if (profile->maxFrequency() < frequency) {
-        profile->setMaxFrequency(frequency);
-    }
-    
-    // Update timer interval if active
-    if (m_timers.contains(profileId) && profile->isActive()) {
-        scheduleNextClick(profile);
-    }
+    profile->setIntervalSeconds(intervalSeconds);
+    scheduleNextClick(profile);
     
     QModelIndex idx = index(m_profiles.indexOf(profile));
-    emit dataChanged(idx, idx, {FrequencyRole, MaxFrequencyRole});
+    emit dataChanged(idx, idx, {IntervalSecondsRole, MaxIntervalSecondsRole});
 }
 
-void AutoClickerController::setRandomFrequencyEnabled(int profileId, bool enabled)
+void AutoClickerController::setRandomIntervalEnabled(int profileId, bool enabled)
 {
     ClickProfile* profile = findProfile(profileId);
     if (!profile) return;
 
-    profile->setRandomFrequencyEnabled(enabled);
-
-    if (m_timers.contains(profileId) && profile->isActive()) {
-        scheduleNextClick(profile);
-    }
+    profile->setRandomIntervalEnabled(enabled);
+    scheduleNextClick(profile);
 
     QModelIndex idx = index(m_profiles.indexOf(profile));
-    emit dataChanged(idx, idx, {RandomFrequencyEnabledRole});
+    emit dataChanged(idx, idx, {RandomIntervalEnabledRole});
 }
 
-void AutoClickerController::setMaxFrequency(int profileId, double frequency)
+void AutoClickerController::setMaxIntervalSeconds(int profileId, double intervalSeconds)
 {
     ClickProfile* profile = findProfile(profileId);
     if (!profile) return;
 
-    const double normalized = frequency < profile->frequency()
-        ? profile->frequency()
-        : frequency;
-    profile->setMaxFrequency(normalized);
-
-    if (m_timers.contains(profileId) && profile->isActive()) {
-        scheduleNextClick(profile);
-    }
+    profile->setMaxIntervalSeconds(intervalSeconds);
+    scheduleNextClick(profile);
 
     QModelIndex idx = index(m_profiles.indexOf(profile));
-    emit dataChanged(idx, idx, {MaxFrequencyRole});
+    emit dataChanged(idx, idx, {MaxIntervalSecondsRole});
 }
 
 void AutoClickerController::setMode(int profileId, int mode)
@@ -268,13 +260,16 @@ void AutoClickerController::toggleProfile(int profileId) {
 
     if (profile->isActive()) {
         stopProfile(profile);
-    } else if (prepareStart(profile)) {
-        profile->setIsActive(true);
-        profile->deliveryStatus = ClickProfile::Ready;
-        scheduleNextClick(profile);
-        QModelIndex idx = index(m_profiles.indexOf(profile));
-        emit dataChanged(idx, idx, {IsActiveRole, DeliveryStatusRole});
+    } else {
+        startProfile(profile);
     }
+}
+
+void AutoClickerController::stopAll()
+{
+    m_keyBinder->cancelPendingPresses();
+    for (auto* profile : std::as_const(m_profiles))
+        if (profile->isActive()) stopProfile(profile);
 }
 
 void AutoClickerController::onTargetButtonDetected(int profileId, int keyCode, const QString& keyName)
@@ -296,14 +291,14 @@ void AutoClickerController::onKeybindDetected(int profileId, int keyCode, const 
     ClickProfile* profile = findProfile(profileId);
     if (!profile) return;
     
-    // Unregister old hotkey if exists
-    m_keyBinder->unregisterHotkey(profileId);
+    if (!m_keyBinder->registerHotkey(profileId, keyCode)) {
+        stopListening();
+        emit keybindConflict(m_profiles.indexOf(findProfile(m_keyBinder->owner(keyCode))) + 1);
+        return;
+    }
     
     profile->setKeybind(keyName);
     profile->setKeybindCode(keyCode);
-    
-    // Register new hotkey
-    m_keyBinder->registerHotkey(profileId, keyCode);
     
     QModelIndex idx = index(m_profiles.indexOf(profile));
     emit dataChanged(idx, idx, {KeybindRole, KeybindCodeRole});
@@ -317,7 +312,11 @@ void AutoClickerController::onWindowPickRequested(int profileId)
     if (!profile || !isPickingWindow()) return;
 
     const auto target = Clicker::windowTargetAtCursor();
-    if (!target.window) return;
+    if (!target.window) {
+        stopListening();
+        emit windowPickFailed();
+        return;
+    }
 
     profile->targetWindow = target;
     QModelIndex idx = index(m_profiles.indexOf(profile));
@@ -332,13 +331,20 @@ void AutoClickerController::onHotkeyPressed(int profileId) {
     if (profile->mode() == ClickProfile::Toggle) {
         // Toggle mode: press once to start, press again to stop
         toggleProfile(profileId);
-    } else if (!profile->isActive() && prepareStart(profile)) {
-        profile->setIsActive(true);
-        profile->deliveryStatus = ClickProfile::Ready;
-        QModelIndex idx = index(m_profiles.indexOf(profile));
-        emit dataChanged(idx, idx, {IsActiveRole, DeliveryStatusRole});
-        runClick(profile);
+    } else {
+        startProfile(profile);
     }
+}
+
+void AutoClickerController::startProfile(ClickProfile* profile)
+{
+    if (profile->isActive() || !prepareStart(profile)) return;
+    profile->setIsActive(true);
+    profile->deliveryStatus = ClickProfile::Ready;
+    const auto idx = index(m_profiles.indexOf(profile));
+    emit dataChanged(idx, idx, {IsActiveRole, DeliveryStatusRole});
+    if (profile->mode() == ClickProfile::Hold) runClick(profile);
+    else scheduleNextClick(profile);
 }
 
 void AutoClickerController::onHotkeyReleased(int profileId)
@@ -361,12 +367,12 @@ ClickProfile* AutoClickerController::findProfile(int profileId)
     return nullptr;
 }
 
-void AutoClickerController::createClickTimer(ClickProfile* profile)
+ClickProfile* AutoClickerController::appendProfile()
 {
-    auto* timer = new QTimer(this);
-    timer->setSingleShot(true);
-    m_timers[profile->id()] = timer;
-    connect(timer, &QTimer::timeout, this, [this, profile] { runClick(profile); });
+    auto* profile = new ClickProfile(m_nextProfileId++, this);
+    m_profiles.append(profile);
+    connect(&profile->clickTimer, &QTimer::timeout, this, [this, profile] { runClick(profile); });
+    return profile;
 }
 
 bool AutoClickerController::prepareStart(ClickProfile* profile)
@@ -385,7 +391,7 @@ bool AutoClickerController::prepareStart(ClickProfile* profile)
 
 void AutoClickerController::stopProfile(ClickProfile* profile, ClickProfile::DeliveryStatus status)
 {
-    m_timers[profile->id()]->stop();
+    profile->clickTimer.stop();
     if (profile->isActive() || profile->deliveryStatus != status) {
         profile->setIsActive(false);
         profile->deliveryStatus = status;
@@ -427,33 +433,17 @@ void AutoClickerController::runClick(ClickProfile* profile)
 
 int AutoClickerController::intervalForProfile(const ClickProfile* profile) const
 {
-    if (!profile) {
-        return 10;
-    }
-
-    double minFrequency = profile->frequency();
-    double maxFrequency = profile->randomFrequencyEnabled()
-        ? qMax(profile->frequency(), profile->maxFrequency())
-        : profile->frequency();
-
-    double selectedFrequency = minFrequency;
-    if (profile->randomFrequencyEnabled() && !qFuzzyCompare(minFrequency, maxFrequency)) {
-        const double span = maxFrequency - minFrequency;
-        selectedFrequency = minFrequency + (QRandomGenerator::global()->generateDouble() * span);
-    }
-
-    return qMax(10, static_cast<int>(selectedFrequency * 1000.0));
+    double seconds = profile->intervalSeconds();
+    if (profile->randomIntervalEnabled())
+        seconds += QRandomGenerator::global()->generateDouble() * (profile->maxIntervalSeconds() - seconds);
+    return qRound(seconds * 1000.0);
 }
 
 void AutoClickerController::scheduleNextClick(ClickProfile* profile)
 {
-    if (!profile || !profile->isActive() || !m_timers.contains(profile->id())) {
-        return;
-    }
-
-    QTimer* timer = m_timers[profile->id()];
+    if (!profile->isActive()) return;
     // Retry a blocked click promptly, without accumulating missed clicks.
-    timer->start(profile->deliveryStatus == ClickProfile::WaitingForWindow
+    profile->clickTimer.start(profile->deliveryStatus == ClickProfile::WaitingForWindow
         ? 50 : intervalForProfile(profile));
 }
 
@@ -468,9 +458,9 @@ void AutoClickerController::saveProfiles()
         settings.setValue("targetButtonCode", p->targetButtonCode());
         settings.setValue("keybind", p->keybind());
         settings.setValue("keybindCode", p->keybindCode());
-        settings.setValue("frequency", p->frequency());
-        settings.setValue("randomFrequencyEnabled", p->randomFrequencyEnabled());
-        settings.setValue("maxFrequency", p->maxFrequency());
+        settings.setValue("frequency", p->intervalSeconds());
+        settings.setValue("randomFrequencyEnabled", p->randomIntervalEnabled());
+        settings.setValue("maxFrequency", p->maxIntervalSeconds());
         settings.setValue("mode", p->mode());
         settings.setValue("clickMethod", p->clickMethod);
         const auto& target = p->targetWindow;
@@ -504,14 +494,14 @@ void AutoClickerController::loadProfiles()
         beginInsertRows(QModelIndex(), 0, size - 1);
         for (int i = 0; i < size; ++i) {
             settings.setArrayIndex(i);
-            ClickProfile* p = new ClickProfile(m_nextProfileId++, this);
+            ClickProfile* p = appendProfile();
             p->setTargetButton(settings.value("targetButton", "").toString());
             p->setTargetButtonCode(settings.value("targetButtonCode", 0).toInt());
             p->setKeybind(settings.value("keybind", "").toString());
             p->setKeybindCode(settings.value("keybindCode", 0).toInt());
-            p->setFrequency(settings.value("frequency", 1.0).toDouble());
-            p->setRandomFrequencyEnabled(settings.value("randomFrequencyEnabled", false).toBool());
-            p->setMaxFrequency(settings.value("maxFrequency", 1.0).toDouble());
+            p->setIntervalSeconds(settings.value("frequency", 1.0).toDouble());
+            p->setRandomIntervalEnabled(settings.value("randomFrequencyEnabled", false).toBool());
+            p->setMaxIntervalSeconds(settings.value("maxFrequency", 1.0).toDouble());
             p->setMode(settings.value("mode", ClickProfile::Toggle).toInt());
             const int method = settings.value("clickMethod", ClickProfile::AnyWindow).toInt();
             if (method >= ClickProfile::AnyWindow && method <= ClickProfile::PostMessageWindow) {
@@ -530,13 +520,10 @@ void AutoClickerController::loadProfiles()
                 target.clientPoint = {point.x(), point.y()};
             }
             
-            m_profiles.append(p);
-            
-            if (p->keybindCode() > 0) {
-                m_keyBinder->registerHotkey(p->id(), p->keybindCode());
+            if (p->keybindCode() > 0 && !m_keyBinder->registerHotkey(p->id(), p->keybindCode())) {
+                p->setKeybindCode(0);
+                p->setKeybind({});
             }
-
-            createClickTimer(p);
         }
         endInsertRows();
         emit profileCountChanged();

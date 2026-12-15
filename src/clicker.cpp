@@ -410,6 +410,7 @@ Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* targ
         inputs[0].mi.dwFlags = action.inputDown;
         inputs[1].mi.dwFlags = action.inputUp;
         inputs[0].mi.mouseData = inputs[1].mi.mouseData = action.xButton;
+        inputs[0].mi.dwExtraInfo = inputs[1].mi.dwExtraInfo = inputTag;
     } else {
         const UINT scan = MapVirtualKeyW(keyCode, MAPVK_VK_TO_VSC_EX);
         inputs[0].type = inputs[1].type = INPUT_KEYBOARD;
@@ -417,6 +418,7 @@ Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* targ
         inputs[0].ki.wScan = inputs[1].ki.wScan = LOBYTE(scan);
         inputs[0].ki.dwFlags = isExtendedKey(keyCode, scan) ? KEYEVENTF_EXTENDEDKEY : 0;
         inputs[1].ki.dwFlags = inputs[0].ki.dwFlags | KEYEVENTF_KEYUP;
+        inputs[0].ki.dwExtraInfo = inputs[1].ki.dwExtraInfo = inputTag;
     }
 
     if (target) {
@@ -431,7 +433,9 @@ Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* targ
             return ClickResult::WaitingForWindow;
         }
     }
-    return SendInput(2, inputs, sizeof(INPUT)) == 2 ? ClickResult::Sent : ClickResult::Failed;
+    const UINT sent = SendInput(2, inputs, sizeof(INPUT));
+    if (sent == 1) SendInput(1, &inputs[1], sizeof(INPUT));
+    return sent == 2 ? ClickResult::Sent : ClickResult::Failed;
 }
 
 Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
@@ -472,7 +476,10 @@ Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
         upData = static_cast<LPARAM>(keyData | (3u << 30));
     }
 
-    return PostMessageW(target.receiver, downMessage, downParam, downData)
-        && PostMessageW(target.receiver, upMessage, upParam, upData)
-        ? ClickResult::Sent : ClickResult::Failed;
+    if (!PostMessageW(target.receiver, downMessage, downParam, downData)) return ClickResult::Failed;
+    if (PostMessageW(target.receiver, upMessage, upParam, upData)) return ClickResult::Sent;
+    if (matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
+        && rootWindow(target.receiver) == target.window)
+        PostMessageW(target.receiver, upMessage, upParam, upData);
+    return ClickResult::Failed;
 }

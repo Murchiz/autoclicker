@@ -24,7 +24,13 @@ const TranslationMap& englishTranslations()
         {QStringLiteral("keybind"), QStringLiteral("Keybind:")},
         {QStringLiteral("set_target"), QStringLiteral("Select button")},
         {QStringLiteral("set_keybind"), QStringLiteral("Assign hotkey")},
-        {QStringLiteral("frequency_sec"), QStringLiteral("Frequency (sec):")},
+        {QStringLiteral("frequency_sec"), QStringLiteral("Interval (sec):")},
+        {QStringLiteral("conflict"), QStringLiteral("Already assigned to profile %1. Your previous keybind was kept.")},
+        {QStringLiteral("pick_failed"), QStringLiteral("Could not select that point. Pick inside another window.")},
+        {QStringLiteral("hooks_failed"), QStringLiteral("Input hooks unavailable. Recording and hotkeys may not work.")},
+        {QStringLiteral("stop_all"), QStringLiteral("Stop all")},
+        {QStringLiteral("duplicate"), QStringLiteral("Duplicate")},
+        {QStringLiteral("cps"), QStringLiteral("Up to %1 clicks/sec")},
         {QStringLiteral("min_frequency_sec"), QStringLiteral("Min interval (sec):")},
         {QStringLiteral("max_frequency_sec"), QStringLiteral("Max interval (sec):")},
         {QStringLiteral("random_frequency"), QStringLiteral("Random")},
@@ -53,6 +59,12 @@ const TranslationMap& englishTranslations()
 const TranslationMap& russianTranslations()
 {
     static const TranslationMap translations = {
+        {QStringLiteral("conflict"), QStringLiteral("Клавиша уже назначена профилю %1. Прежняя привязка сохранена.")},
+        {QStringLiteral("pick_failed"), QStringLiteral("Не удалось выбрать точку. Выберите область внутри другого окна.")},
+        {QStringLiteral("hooks_failed"), QStringLiteral("Не удалось подключить перехват ввода. Запись и горячие клавиши могут не работать.")},
+        {QStringLiteral("stop_all"), QStringLiteral("Остановить все")},
+        {QStringLiteral("duplicate"), QStringLiteral("Копировать")},
+        {QStringLiteral("cps"), QStringLiteral("До %1 нажатий/с")},
         {QStringLiteral("app_title"), QStringLiteral("Автокликер")},
         {QStringLiteral("profiles_count"), QStringLiteral("Профилей: %1")},
         {QStringLiteral("language"), QStringLiteral("Язык")},

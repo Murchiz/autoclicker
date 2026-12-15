@@ -9,6 +9,7 @@ class Clicker : public QObject
     Q_OBJECT
 
 public:
+    static constexpr ULONG_PTR inputTag = 0x41434C4B;
     enum MouseButton {
         LeftButton = 0,
         RightButton = 1,

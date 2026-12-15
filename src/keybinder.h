@@ -23,6 +23,9 @@ public:
     void stopListening();
     ListeningMode listeningMode() const { return m_listeningMode; }
     int listeningProfileId() const { return m_listeningProfileId; }
+    bool hooksReady() const { return m_keyboardHook && m_mouseHook; }
+    int owner(int keyCode) const { return m_hotkeyIdMap.value(keyCode, -1); }
+    void cancelPendingPresses() { ++m_pressGeneration; }
 
 signals:
     void targetButtonDetected(int profileId, int keyCode, const QString& keyName);
@@ -33,7 +36,7 @@ signals:
     void hotkeyReleased(int profileId);
 
 public slots:
-    void registerHotkey(int profileId, int keyCode);
+    bool registerHotkey(int profileId, int keyCode);
     void unregisterHotkey(int profileId);
     void unregisterAllHotkeys();
 
@@ -44,7 +47,7 @@ private:
     void handleKeyEvent(int keyCode, bool pressed, bool injected);
     void emitDetection(int keyCode);
     void emitHotkeyState(int keyCode, bool pressed);
-    bool shouldIgnoreInjectedEvent(int keyCode) const;
+    void updatePolling();
     void pollHotkeys();
     bool canUseWindowsHotkeyApi(int keyCode) const;
     void registerWindowsHotkey(int profileId, int keyCode);
@@ -52,6 +55,9 @@ private:
 
     ListeningMode m_listeningMode = ListeningMode::None;
     int m_listeningProfileId = -1;
+    quint64 m_pressGeneration = 0;
+    quint64 m_captureGeneration = 0;
+    bool m_capturePending = false;
     QSet<int> m_swallowedWindowPickKeys;
     QHash<int, int> m_hotkeyMap;
     QHash<int, int> m_hotkeyIdMap;

@@ -4,6 +4,8 @@ ClickProfile::ClickProfile(int id, QObject* parent)
     : QObject(parent)
     , m_id(id)
 {
+    clickTimer.setSingleShot(true);
+    clickTimer.setTimerType(Qt::PreciseTimer);
 }
 
 int ClickProfile::id() const
@@ -63,42 +65,47 @@ void ClickProfile::setKeybindCode(int code)
     }
 }
 
-double ClickProfile::frequency() const
+double ClickProfile::intervalSeconds() const
 {
-    return m_frequency;
+    return m_intervalSeconds;
 }
 
-void ClickProfile::setFrequency(double freq)
+void ClickProfile::setIntervalSeconds(double freq)
 {
-    if (!qFuzzyCompare(m_frequency, freq)) {
-        m_frequency = freq;
-        emit frequencyChanged();
+    if (!qIsFinite(freq)) return;
+    freq = qBound(0.01, freq, 100.0);
+    if (!qFuzzyCompare(m_intervalSeconds, freq)) {
+        m_intervalSeconds = freq;
+        if (m_maxIntervalSeconds < freq) setMaxIntervalSeconds(freq);
+        emit intervalSecondsChanged();
     }
 }
 
-bool ClickProfile::randomFrequencyEnabled() const
+bool ClickProfile::randomIntervalEnabled() const
 {
-    return m_randomFrequencyEnabled;
+    return m_randomIntervalEnabled;
 }
 
-void ClickProfile::setRandomFrequencyEnabled(bool enabled)
+void ClickProfile::setRandomIntervalEnabled(bool enabled)
 {
-    if (m_randomFrequencyEnabled != enabled) {
-        m_randomFrequencyEnabled = enabled;
-        emit randomFrequencyEnabledChanged();
+    if (m_randomIntervalEnabled != enabled) {
+        m_randomIntervalEnabled = enabled;
+        emit randomIntervalEnabledChanged();
     }
 }
 
-double ClickProfile::maxFrequency() const
+double ClickProfile::maxIntervalSeconds() const
 {
-    return m_maxFrequency;
+    return m_maxIntervalSeconds;
 }
 
-void ClickProfile::setMaxFrequency(double freq)
+void ClickProfile::setMaxIntervalSeconds(double freq)
 {
-    if (!qFuzzyCompare(m_maxFrequency, freq)) {
-        m_maxFrequency = freq;
-        emit maxFrequencyChanged();
+    if (!qIsFinite(freq)) return;
+    freq = qBound(m_intervalSeconds, freq, 100.0);
+    if (!qFuzzyCompare(m_maxIntervalSeconds, freq)) {
+        m_maxIntervalSeconds = freq;
+        emit maxIntervalSecondsChanged();
     }
 }
 
@@ -109,6 +116,7 @@ int ClickProfile::mode() const
 
 void ClickProfile::setMode(int newMode)
 {
+    if (newMode != Toggle && newMode != Hold) return;
     if (m_mode != newMode) {
         m_mode = newMode;
         emit modeChanged();
