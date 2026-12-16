@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QHash>
 #include <QTimer>
+#include <optional>
 #include <windows.h>
 
 class Clicker : public QObject
@@ -28,6 +29,7 @@ public:
         DWORD receiverThread = 0;
         DWORD receiverProcess = 0;
         POINT clientPoint{};
+        std::optional<POINT> windowPoint; // Same spot in the live top-level window.
         QString title;
         QString executable;
         QString windowClass;

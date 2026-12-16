@@ -50,7 +50,9 @@ AutoClicker saves profile edits, including the selected window, method and click
 
 On restart, AutoClicker looks for one visible window with the saved executable path, window class and exact title. If no title matches, `PostMessageW` accepts a changed title only when exactly one visible window matches the executable and class. This identifies a window, not a browser tab. `PostMessageW` also matches the selected child control by class and ID and restores the click point relative to that control. If the match is ambiguous on startup, use **Pick window** again.
 
-While running, `PostMessageW` pauses if the selected control disappears or the saved point falls outside it. It resumes automatically when the control is unique and the point is usable again in the same window. `SendInput` and **Any window** issue mouse-down and mouse-up separately, aiming for a 5 ms press. The configured interval is measured between presses, not from release to the next press.
+`PostMessageW` does not require focus. If a background app removes or shrinks the selected control, mouse clicks go to the equivalent position in the same top-level window until the control is usable again. If neither position is available, clicking pauses. Some apps ignore messages sent to the top-level window. Keyboard messages wait for the selected control rather than going to a different receiver.
+
+`SendInput` and **Any window** issue mouse-down and mouse-up separately, aiming for a 5 ms press. The configured interval is measured between presses, not from release to the next press.
 
 ## Building
 

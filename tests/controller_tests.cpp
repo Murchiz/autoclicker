@@ -218,7 +218,7 @@ private slots:
         QVERIFY(SetWindowTextW(first, L"4 cookies"));
         target.receiver = nullptr;
         target.receiverClass = "Static";
-        HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 32, 32,
+        HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 4, 6, 28, 26,
                                    first, nullptr, nullptr, nullptr);
         QVERIFY(child);
         Clicker clicker;
@@ -243,18 +243,29 @@ private slots:
         profile->setTargetButtonCode(VK_LBUTTON);
         profile->targetWindow = target;
         controller.toggleProfile(profile->id());
-        QVERIFY(DestroyWindow(child));
+        QVERIFY(GetForegroundWindow() != first);
         const int before = fake::posts;
+        QVERIFY(MoveWindow(child, 0, 0, 0, 0, FALSE));
         QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
         QVERIFY(profile->isActive());
-        QCOMPARE(profile->deliveryStatus, ClickProfile::WaitingForWindow);
-        QCOMPARE(fake::posts, before);
-        HWND replacement = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 32, 32,
+        QCOMPARE(profile->deliveryStatus, ClickProfile::Ready);
+        QCOMPARE(fake::posts, before + 3);
+        QCOMPARE(fake::lastPosts[1].hwnd, first);
+        QCOMPARE(fake::lastPosts[1].lParam, MAKELPARAM(17, 27));
+        QVERIFY(DestroyWindow(child));
+        QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
+        QCOMPARE(profile->deliveryStatus, ClickProfile::Ready);
+        QCOMPARE(fake::posts, before + 6);
+        for (const auto& message : fake::lastPosts) {
+            QCOMPARE(message.hwnd, first);
+            QCOMPARE(message.lParam, MAKELPARAM(17, 27));
+        }
+        HWND replacement = CreateWindowW(L"STATIC", L"", WS_CHILD, 4, 6, 28, 26,
                                           first, nullptr, nullptr, nullptr);
         QVERIFY(replacement);
         QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
         QCOMPARE(profile->deliveryStatus, ClickProfile::Ready);
-        QCOMPARE(fake::posts, before + 3);
+        QCOMPARE(fake::posts, before + 9);
         QCOMPARE(fake::lastPosts[1].hwnd, replacement);
         QCOMPARE(fake::lastPosts[1].lParam, MAKELPARAM(13, 21));
         QVERIFY(DestroyWindow(first));
