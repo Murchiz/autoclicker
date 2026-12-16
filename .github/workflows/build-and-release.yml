@@ -45,9 +45,29 @@ jobs:
           fetch-depth: 0
 
       - name: Setup MSVC Developer Command Prompt
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) {
+              throw "No Visual Studio installation with the x64 C++ tools was found."
+          }
+
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Get-Command cl.exe -ErrorAction Stop | Out-Null
+
+          # Persist the developer environment for the later Ninja/CMake steps.
+          $oldPaths = $before['PATH'] -split ';'
+          $newPaths = @($env:PATH -split ';' | Where-Object { $_ -and $_ -notin $oldPaths })
+          [array]::Reverse($newPaths)
+          $newPaths | Add-Content -LiteralPath $env:GITHUB_PATH -Encoding utf8
+          Get-ChildItem Env: | Where-Object {
+              $_.Name -ne 'PATH' -and $_.Value -cne $before[$_.Name]
+          } | ForEach-Object {
+              "$($_.Name)=$($_.Value)" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          }
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
