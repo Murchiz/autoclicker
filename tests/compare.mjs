@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const dir = resolve(process.argv[2] ?? 'build/cmake-release');
@@ -43,3 +43,19 @@ for (const [key, values] of samples) {
         summary[key] = { before, after, change: before ? `${(100 * (after / before - 1)).toFixed(2)}%` : '-' };
 }
 console.table(summary);
+
+const { GITHUB_STEP_SUMMARY, BENCHMARK_BASE, GITHUB_SHA } = process.env;
+if (GITHUB_STEP_SUMMARY) {
+    const revision = sha => sha?.slice(0, 7) ?? '';
+    appendFileSync(GITHUB_STEP_SUMMARY, [
+        '### Controller benchmarks (Release)',
+        '',
+        `Medians of ${runs} runs per revision on the same runner. Timing changes are informational.`,
+        '',
+        `| Scenario: metric | Baseline ${revision(BENCHMARK_BASE)} | Current ${revision(GITHUB_SHA)} | Change |`,
+        '| --- | ---: | ---: | ---: |',
+        ...Object.entries(summary).map(([key, { before, after, change }]) =>
+            `| \`${key}\` | ${before} | ${after} | ${change} |`),
+        '',
+    ].join('\n'));
+}

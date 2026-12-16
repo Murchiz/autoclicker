@@ -83,6 +83,8 @@ node tests/compare.mjs build/cmake-release 3
 
 The script alternates execution order, prints medians and percentage changes, and writes raw samples to `build/cmake-release/performance.csv`. Clear the optional baseline with `cmake --preset cmake-release -UBASELINE_SRC` before removing the extracted sources.
 
+GitHub Actions runs this comparison three times per revision on pull requests to `main`, pushes to `main` and manual non-release builds. The **Build and Release** run summary shows medians and changes against the fixed `99b37c8` baseline (not the previous commit). Download the raw `performance.csv` from the **AutoClicker-benchmarks-windows-x64** artifact for 14 days. Timing changes do not fail the build; benchmark execution errors do. Release builds skip the comparison.
+
 The benchmark runs the Qt backend idle for 10 seconds, then schedules one profile at 10 ms for 5 seconds, then measures loading 10 profiles, changing a setting 200 times and closing with a final flush. It uses isolated temporary INI settings and intercepts Windows hooks, hotkey registration and input delivery. No desktop clicks are sent. It measures scheduling and persistence, not GUI rendering, Windows input delivery or registry performance.
 
 `cpu_ms` is process kernel + user time from `GetProcessTimes`; `core_pct` is relative to one logical CPU. Zero can mean below the counter resolution. Compare CPU time and elapsed time for edits, not CPU percentage alone. `polls` counts hotkey timer callbacks, not all OS wakeups. `clicks` and `mean_interval_ms` check that less CPU work didn't come from skipping clicks. Run on a quiet machine; timing and CPU figures are diagnostic rather than CI thresholds.

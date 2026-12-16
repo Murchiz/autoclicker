@@ -37,6 +37,9 @@ jobs:
   build:
     name: Build, Test & Package
     runs-on: windows-latest
+    env:
+      # Fixed pre-optimization revision: performance_before uses its legacy controller API.
+      BENCHMARK_BASE: '99b37c86255a56a73f8a6a7fad8056ea4bd6b8a0'
 
     steps:
       - name: Checkout repository
@@ -124,7 +127,15 @@ jobs:
 
       - name: Configure CMake
         shell: pwsh
-        run: cmake --preset cmake-release -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+        run: |
+          $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DBUILD_TESTING=ON")
+          if ($env:SHOULD_RELEASE -eq 'false') {
+              git archive --format=zip -o "$env:RUNNER_TEMP/before.zip" $env:BENCHMARK_BASE src
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Expand-Archive "$env:RUNNER_TEMP/before.zip" "$env:RUNNER_TEMP/before"
+              $options += "-DBASELINE_SRC:PATH=$env:RUNNER_TEMP/before/src"
+          }
+          cmake --preset cmake-release @options
 
       - name: Build Application
         shell: pwsh
@@ -133,6 +144,21 @@ jobs:
 
       - name: Run controller tests
         run: ctest --test-dir build/cmake-release --output-on-failure
+
+      - name: Compare controller benchmarks
+        if: env.SHOULD_RELEASE == 'false'
+        shell: pwsh
+        timeout-minutes: 10
+        run: node tests/compare.mjs build/cmake-release 3
+
+      - name: Upload benchmark samples
+        if: env.SHOULD_RELEASE == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: AutoClicker-benchmarks-windows-x64
+          path: build/cmake-release/performance.csv
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Install and Deploy Self-Contained Bundle
         shell: pwsh
