@@ -96,6 +96,23 @@ bool resolveReceiver(Clicker::WindowTarget& target)
     return target.receiverThread != 0;
 }
 
+void rememberWindowPoint(Clicker::WindowTarget& target)
+{
+    if (target.receiver == target.window) return;
+    POINT point = target.clientPoint;
+    SetLastError(ERROR_SUCCESS);
+    if (!MapWindowPoints(target.receiver, target.window, &point, 1) && GetLastError() != ERROR_SUCCESS)
+        return;
+    if (point.x >= 0 && point.x <= SHRT_MAX && point.y >= 0 && point.y <= SHRT_MAX)
+        target.windowPoint = point;
+}
+
+bool containsPoint(HWND window, POINT point)
+{
+    RECT rect{};
+    return GetClientRect(window, &rect) && PtInRect(&rect, point);
+}
+
 bool isExtendedKey(int keyCode, UINT scan)
 {
     // MapVirtualKey may return the unprefixed numpad scan code for navigation keys.
@@ -410,6 +427,7 @@ Clicker::WindowTarget Clicker::windowTargetAtCursor()
         target.receiverClass = classNameOf(target.receiver);
         if (target.receiverClass.isEmpty()) return {};
         target.controlId = GetDlgCtrlID(target.receiver);
+        rememberWindowPoint(target);
     }
     return target;
 }
@@ -418,6 +436,7 @@ bool Clicker::resolveWindow(WindowTarget& target, bool requireReceiver)
 {
     if (!matchesWindow(target.window, target.windowThread, target.windowProcess)) {
         target.window = target.receiver = nullptr;
+        target.windowPoint.reset();
         if (target.executable.isEmpty() || target.windowClass.isEmpty() || target.title.isEmpty()) {
             return false;
         }
@@ -428,6 +447,7 @@ bool Clicker::resolveWindow(WindowTarget& target, bool requireReceiver)
     }
     if (!requireReceiver) return true;
     if (!resolveReceiver(target)) return false;
+    if (containsPoint(target.receiver, target.clientPoint)) rememberWindowPoint(target);
     target.title = titleOf(target.window, target.windowClass);
     return true;
 }
@@ -488,28 +508,33 @@ Clicker::ClickResult Clicker::postClick(int keyCode, WindowTarget& target)
     if (!matchesWindow(target.window, target.windowThread, target.windowProcess)) {
         return ClickResult::TargetUnavailable;
     }
-    // A renderer can disappear or briefly have two matching controls on focus
-    // changes. Stay bound to the original window and wait for a unique receiver.
-    if (!resolveReceiver(target)) return ClickResult::WaitingForWindow;
+    const bool resolved = resolveReceiver(target);
+    HWND receiver = target.receiver;
 
     UINT downMessage, upMessage;
     WPARAM downParam, upParam;
     LPARAM downData, upData;
     if (isMouseButton(keyCode)) {
-        RECT rect{};
-        if (!IsIconic(target.window)
-            && (!GetClientRect(target.receiver, &rect) || !PtInRect(&rect, target.clientPoint))) {
-            return ClickResult::WaitingForWindow;
+        POINT point = target.clientPoint;
+        const bool minimized = IsIconic(target.window);
+        if (!resolved || (!minimized && !containsPoint(receiver, point))) {
+            // Some renderers collapse or destroy their child HWND when covered.
+            // Never hit-test the desktop: another application may cover this spot.
+            if (!target.windowPoint || (!minimized && !containsPoint(target.window, *target.windowPoint)))
+                return ClickResult::WaitingForWindow;
+            receiver = target.window;
+            point = *target.windowPoint;
         }
         const auto& action = mouseActions[keyCodeToMouseButton(keyCode)];
         downMessage = action.messageDown;
         upMessage = action.messageUp;
         downParam = MAKEWPARAM(action.state, action.xButton);
         upParam = MAKEWPARAM(0, action.xButton);
-        downData = upData = MAKELPARAM(target.clientPoint.x, target.clientPoint.y);
+        downData = upData = MAKELPARAM(point.x, point.y);
         // Some receivers use their last hover position rather than the button coordinates.
-        if (!PostMessageW(target.receiver, WM_MOUSEMOVE, 0, downData)) return ClickResult::Failed;
+        if (!PostMessageW(receiver, WM_MOUSEMOVE, 0, downData)) return ClickResult::Failed;
     } else {
+        if (!resolved) return ClickResult::WaitingForWindow;
         const UINT scan = MapVirtualKeyExW(keyCode, MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(target.receiverThread));
         const UINT vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
         const bool alt = keyCode == VK_MENU || keyCode == VK_LMENU || keyCode == VK_RMENU;
@@ -524,10 +549,12 @@ Clicker::ClickResult Clicker::postClick(int keyCode, WindowTarget& target)
         upData = static_cast<LPARAM>(keyData | (3u << 30));
     }
 
-    if (!PostMessageW(target.receiver, downMessage, downParam, downData)) return ClickResult::Failed;
-    if (PostMessageW(target.receiver, upMessage, upParam, upData)) return ClickResult::Sent;
-    if (matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
-        && rootWindow(target.receiver) == target.window)
-        PostMessageW(target.receiver, upMessage, upParam, upData);
+    if (!PostMessageW(receiver, downMessage, downParam, downData)) return ClickResult::Failed;
+    if (PostMessageW(receiver, upMessage, upParam, upData)) return ClickResult::Sent;
+    const bool sameReceiver = receiver == target.window
+        ? matchesWindow(receiver, target.windowThread, target.windowProcess)
+        : matchesWindow(receiver, target.receiverThread, target.receiverProcess)
+            && rootWindow(receiver) == target.window;
+    if (sameReceiver) PostMessageW(receiver, upMessage, upParam, upData);
     return ClickResult::Failed;
 }
