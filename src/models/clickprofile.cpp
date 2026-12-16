@@ -4,7 +4,6 @@ ClickProfile::ClickProfile(int id, QObject* parent)
     : QObject(parent)
     , m_id(id)
 {
-    clickTimer.setSingleShot(true);
     clickTimer.setTimerType(Qt::PreciseTimer);
 }
 

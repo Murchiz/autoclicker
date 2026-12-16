@@ -94,7 +94,8 @@ private slots:
         key(VK_F6, false);
         QCOMPARE(fake::calls, 0);
         QCoreApplication::processEvents();
-        QCOMPARE(fake::calls, 1);
+        QCOMPARE(fake::calls, 2);
+        QVERIFY(fake::last.mi.dwFlags & MOUSEEVENTF_LEFTUP);
         QVERIFY(!p->isActive());
         key(VK_F6, true);
         QCoreApplication::processEvents();
@@ -128,7 +129,13 @@ private slots:
         c.toggleProfile(1);
         QCOMPARE(p->clickTimer.interval(), 1002);
         QCOMPARE(p->clickTimer.timerType(), Qt::PreciseTimer);
+        QVERIFY(!p->clickTimer.isSingleShot());
+        const auto timerId = p->clickTimer.timerId();
+        QVERIFY(QMetaObject::invokeMethod(&p->clickTimer, "timeout"));
+        QCOMPARE(fake::calls, 1);
+        QCOMPARE(p->clickTimer.timerId(), timerId);
         c.setRandomIntervalEnabled(1, true);
+        QVERIFY(p->clickTimer.isSingleShot());
         for (int i = 0; i < 50; ++i) {
             c.setMaxIntervalSeconds(1, 1.5);
             QVERIFY(p->clickTimer.interval() >= 1002 && p->clickTimer.interval() <= 1500);
@@ -178,6 +185,107 @@ private slots:
         QCOMPARE(fake::calls, 0);
     }
 
+    void postMessageRenamedWindow()
+    {
+        // Treat our off-screen test windows as belonging to another application.
+        QScopedValueRollback<DWORD> process(fake::clickerProcess, 0);
+        auto create = [](const wchar_t* title) {
+            return CreateWindowW(L"STATIC", title, WS_POPUP | WS_VISIBLE | WS_DISABLED,
+                                 -10000, -10000, 32, 32, nullptr, nullptr, nullptr, nullptr);
+        };
+        HWND first = create(L"2 cookies");
+        const auto cleanup = qScopeGuard([&] { DestroyWindow(first); });
+        QVERIFY(first);
+        Clicker::WindowTarget saved;
+        saved.title = "1 cookie";
+        saved.windowClass = "Static";
+        saved.executable = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+        auto target = saved;
+        QVERIFY(!Clicker::resolveWindow(target, false));
+        QVERIFY(Clicker::resolveWindow(target, true));
+        QCOMPARE(target.window, first);
+        QCOMPARE(target.title, QString("2 cookies"));
+
+        HWND second = create(L"3 cookies");
+        const auto cleanupSecond = qScopeGuard([&] { DestroyWindow(second); });
+        QVERIFY(second);
+        target = saved;
+        QVERIFY(!Clicker::resolveWindow(target, true));
+        QVERIFY(SetWindowTextW(first, L"1 cookie"));
+        QVERIFY(Clicker::resolveWindow(target, true));
+        QCOMPARE(target.window, first);
+
+        QVERIFY(SetWindowTextW(first, L"4 cookies"));
+        target.receiver = nullptr;
+        target.receiverClass = "Static";
+        HWND child = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 32, 32,
+                                   first, nullptr, nullptr, nullptr);
+        QVERIFY(child);
+        Clicker clicker;
+        fake::posts = 3; // The fake fails the second post for partialDelivery.
+        target.clientPoint = {13, 21};
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(clicker.postClick(VK_LBUTTON, target), Clicker::ClickResult::Sent);
+            QCOMPARE(fake::lastPosts[0].message, UINT(WM_MOUSEMOVE));
+            QCOMPARE(fake::lastPosts[1].message, UINT(WM_LBUTTONDOWN));
+            QCOMPARE(fake::lastPosts[2].message, UINT(WM_LBUTTONUP));
+            for (const auto& message : fake::lastPosts) {
+                QCOMPARE(message.hwnd, child);
+                QCOMPARE(message.lParam, MAKELPARAM(13, 21));
+            }
+        }
+        QCOMPARE(target.receiver, child);
+
+        AutoClickerController controller;
+        controller.addProfile();
+        auto* profile = controller.findChild<ClickProfile*>();
+        profile->clickMethod = ClickProfile::PostMessageWindow;
+        profile->setTargetButtonCode(VK_LBUTTON);
+        profile->targetWindow = target;
+        controller.toggleProfile(profile->id());
+        QVERIFY(DestroyWindow(child));
+        const int before = fake::posts;
+        QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
+        QVERIFY(profile->isActive());
+        QCOMPARE(profile->deliveryStatus, ClickProfile::WaitingForWindow);
+        QCOMPARE(fake::posts, before);
+        HWND replacement = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 32, 32,
+                                          first, nullptr, nullptr, nullptr);
+        QVERIFY(replacement);
+        QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
+        QCOMPARE(profile->deliveryStatus, ClickProfile::Ready);
+        QCOMPARE(fake::posts, before + 3);
+        QCOMPARE(fake::lastPosts[1].hwnd, replacement);
+        QCOMPARE(fake::lastPosts[1].lParam, MAKELPARAM(13, 21));
+        QVERIFY(DestroyWindow(first));
+        first = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(&profile->clickTimer, "timeout"));
+        QVERIFY(!profile->isActive());
+        QCOMPARE(profile->deliveryStatus, ClickProfile::WindowUnavailable);
+    }
+
+    void mousePressAndRelease()
+    {
+        AutoClickerController c;
+        c.addProfile();
+        auto* p = c.findChild<ClickProfile*>();
+        p->setTargetButtonCode(VK_LBUTTON);
+        c.setIntervalSeconds(p->id(), 0.01);
+        c.toggleProfile(p->id());
+        QVERIFY(QMetaObject::invokeMethod(&p->clickTimer, "timeout"));
+        QCOMPARE(fake::calls, 1);
+        QVERIFY(fake::last.mi.dwFlags & MOUSEEVENTF_LEFTDOWN);
+        QCOMPARE(p->clickTimer.interval(), 10);
+        p->clickTimer.stop();
+        QTRY_COMPARE(fake::calls, 2);
+        QVERIFY(fake::last.mi.dwFlags & MOUSEEVENTF_LEFTUP);
+        QCOMPARE(fake::last.mi.dwExtraInfo, Clicker::inputTag);
+        QVERIFY(QMetaObject::invokeMethod(&p->clickTimer, "timeout"));
+        c.removeProfile(p->id());
+        QCOMPARE(fake::calls, 4);
+        QVERIFY(fake::last.mi.dwFlags & MOUSEEVENTF_LEFTUP);
+    }
+
     void partialDelivery()
     {
         Clicker clicker;
@@ -186,9 +294,10 @@ private slots:
         QCOMPARE(fake::calls, 2);
         QVERIFY(fake::last.ki.dwFlags & KEYEVENTF_KEYUP);
         QCOMPARE(fake::last.ki.dwExtraInfo, Clicker::inputTag);
+        fake::accepted = 0;
         QCOMPARE(clicker.performClick(VK_LBUTTON), Clicker::ClickResult::Failed);
-        QVERIFY(fake::last.mi.dwFlags & MOUSEEVENTF_LEFTUP);
-        QCOMPARE(fake::last.mi.dwExtraInfo, Clicker::inputTag);
+        QVERIFY(clicker.releaseMouse());
+        QCOMPARE(fake::calls, 3);
         Clicker::WindowTarget target;
         target.receiver = target.window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 32, 32,
                                                         nullptr, nullptr, nullptr, nullptr);

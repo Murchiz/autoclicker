@@ -70,6 +70,7 @@ public:
     ClickMethod clickMethod = AnyWindow;
     DeliveryStatus deliveryStatus = Ready;
     Clicker::WindowTarget targetWindow;
+    Clicker clicker;
     QTimer clickTimer;
 
 signals:

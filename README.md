@@ -46,7 +46,11 @@ Keybinds are unique. **Duplicate** copies the settings without the keybind and s
 | `SendInput` | Injects Windows mouse or keyboard input only while the selected window is foreground and the cursor is over it. Mouse clicks use the live cursor position. | Works with more apps. Pauses and resumes automatically without replaying missed clicks. | Cannot run in the background. Windows decides where to deliver injected input; the foreground and cursor checks are not atomic with delivery. Some apps block simulated input. |
 | `PostMessageW` | Posts mouse or keyboard messages to the window or native control picked with **F8**. Mouse clicks use the saved client-area point. | Can work while another window is foreground, without moving the cursor or explicitly activating the target. | Apps that use raw input or ignore posted messages may not respond. Windows can also block messages to higher-privilege apps. |
 
-AutoClicker saves profile edits, including the selected window, method and click point, as you make them. Profiles start stopped. On activation after a restart, AutoClicker looks for one visible window with the saved executable path, window class and exact title. For `PostMessageW`, it also matches the selected child control by class and ID and restores the click point relative to that control. If the target closes, the profile stops but keeps the selection. Reopen the target and start the profile again. If the title changed or multiple windows or controls match, use **Pick window** again.
+AutoClicker saves profile edits, including the selected window, method and click point, as you make them. Profiles start stopped. If the target closes, the profile stops but keeps the selection. Reopen the target and start the profile again.
+
+On restart, AutoClicker looks for one visible window with the saved executable path, window class and exact title. If no title matches, `PostMessageW` accepts a changed title only when exactly one visible window matches the executable and class. This identifies a window, not a browser tab. `PostMessageW` also matches the selected child control by class and ID and restores the click point relative to that control. If the match is ambiguous on startup, use **Pick window** again.
+
+While running, `PostMessageW` pauses if the selected control disappears or the saved point falls outside it. It resumes automatically when the control is unique and the point is usable again in the same window. `SendInput` and **Any window** issue mouse-down and mouse-up separately, aiming for a 5 ms press. The configured interval is measured between presses, not from release to the next press.
 
 ## Building
 
@@ -94,7 +98,7 @@ The benchmark runs the Qt backend idle for 10 seconds, then schedules one profil
 - **Clicker**: Handles keyboard and mouse input with `SendInput` and `PostMessageW`, including window matching and client coordinates. Maintains the virtual key map.
 - **KeyBinder**: Implements `QAbstractNativeEventFilter` to capture global keyboard and mouse events. Uses `RegisterHotKey` and low-level hooks for all types of input.
 - **AutoClickerController**: `QAbstractListModel` exposing profiles to QML. Schedules clicks, batches settings writes after 250 ms of inactivity and flushes pending edits on normal shutdown.
-- **ClickProfile**: Owns its precise single-shot timer and validates click intervals. Saved settings retain the original frequency keys for compatibility.
+- **ClickProfile**: Owns a precise timer (repeating for fixed intervals, single-shot for randomized intervals) and validates click intervals. Saved settings retain the original frequency keys for compatibility.
 
 ## License
 
