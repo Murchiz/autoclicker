@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QTimer>
 #include <windows.h>
 
 class Clicker : public QObject
@@ -37,7 +38,7 @@ public:
     enum class ClickResult { Sent, WaitingForWindow, TargetUnavailable, Failed };
 
     explicit Clicker(QObject* parent = nullptr);
-    ~Clicker() override = default;
+    ~Clicker() override;
 
     static bool isMouseButton(int keyCode);
     static MouseButton keyCodeToMouseButton(int keyCode);
@@ -48,9 +49,15 @@ public:
     static WindowTarget windowTargetAtCursor();
     static bool resolveWindow(WindowTarget& target, bool requireReceiver);
     ClickResult performClick(int keyCode, const WindowTarget* target = nullptr);
-    ClickResult postClick(int keyCode, const WindowTarget& target);
+    bool releaseMouse();
+    ClickResult postClick(int keyCode, WindowTarget& target);
+
+signals:
+    void releaseFailed();
 
 private:
+    QTimer m_releaseTimer;
+    INPUT m_pendingRelease{};
     static QHash<int, QString> s_keyNames;
     static QHash<QString, int> s_nameToKey;
     static bool s_initialized;

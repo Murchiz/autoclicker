@@ -5,7 +5,6 @@
 
 AutoClickerController::AutoClickerController(QObject* parent)
     : QAbstractListModel(parent)
-    , m_clicker(new Clicker(this))
     , m_keyBinder(new KeyBinder(this))
 {
     connect(m_keyBinder, &KeyBinder::targetButtonDetected,
@@ -371,6 +370,9 @@ ClickProfile* AutoClickerController::appendProfile()
 {
     auto* profile = new ClickProfile(m_nextProfileId++, this);
     m_profiles.append(profile);
+    connect(&profile->clicker, &Clicker::releaseFailed, this, [this, profile] {
+        stopProfile(profile, ClickProfile::InputFailed);
+    });
     connect(&profile->clickTimer, &QTimer::timeout, this, [this, profile] { runClick(profile); });
     return profile;
 }
@@ -382,7 +384,12 @@ bool AutoClickerController::prepareStart(ClickProfile* profile)
     if (profile->targetWindow.title.isEmpty()) return false;
 
     // Resolve on activation so the target app can start after AutoClicker.
+    const auto previousTitle = profile->targetWindow.title;
     if (Clicker::resolveWindow(profile->targetWindow, profile->clickMethod == ClickProfile::PostMessageWindow)) {
+        if (profile->targetWindow.title != previousTitle) {
+            const auto idx = index(m_profiles.indexOf(profile));
+            emit dataChanged(idx, idx, {TargetWindowTitleRole});
+        }
         return true;
     }
     stopProfile(profile, ClickProfile::WindowUnavailable);
@@ -392,6 +399,7 @@ bool AutoClickerController::prepareStart(ClickProfile* profile)
 void AutoClickerController::stopProfile(ClickProfile* profile, ClickProfile::DeliveryStatus status)
 {
     profile->clickTimer.stop();
+    if (!profile->clicker.releaseMouse()) status = ClickProfile::InputFailed;
     if (profile->isActive() || profile->deliveryStatus != status) {
         profile->setIsActive(false);
         profile->deliveryStatus = status;
@@ -405,13 +413,12 @@ void AutoClickerController::runClick(ClickProfile* profile)
     if (!profile->isActive()) return;
 
     const auto result = profile->clickMethod == ClickProfile::PostMessageWindow
-        ? m_clicker->postClick(profile->targetButtonCode(), profile->targetWindow)
-        : m_clicker->performClick(profile->targetButtonCode(),
+        ? profile->clicker.postClick(profile->targetButtonCode(), profile->targetWindow)
+        : profile->clicker.performClick(profile->targetButtonCode(),
             profile->clickMethod == ClickProfile::SendInputWindow ? &profile->targetWindow : nullptr);
 
     switch (result) {
     case Clicker::ClickResult::TargetUnavailable:
-        profile->targetWindow.window = profile->targetWindow.receiver = nullptr;
         stopProfile(profile, ClickProfile::WindowUnavailable);
         return;
     case Clicker::ClickResult::Failed:
@@ -442,9 +449,15 @@ int AutoClickerController::intervalForProfile(const ClickProfile* profile) const
 void AutoClickerController::scheduleNextClick(ClickProfile* profile)
 {
     if (!profile->isActive()) return;
-    // Retry a blocked click promptly, without accumulating missed clicks.
-    profile->clickTimer.start(profile->deliveryStatus == ClickProfile::WaitingForWindow
-        ? 50 : intervalForProfile(profile));
+    const bool waiting = profile->deliveryStatus == ClickProfile::WaitingForWindow;
+    const int interval = waiting ? qMin(50, qRound(profile->intervalSeconds() * 1000.0))
+                                 : intervalForProfile(profile);
+    // Keep fixed intervals on a repeating clock instead of adding delivery time
+    // to every period. Qt emits only one timeout when multiple periods elapse.
+    auto& timer = profile->clickTimer;
+    timer.setSingleShot(!waiting && profile->randomIntervalEnabled());
+    if (!timer.isActive() || timer.interval() != interval)
+        timer.start(interval);
 }
 
 void AutoClickerController::saveProfiles()

@@ -42,7 +42,7 @@ int main(int argc, char** argv)
         const auto& times = fake::times;
         const double mean = times.size() > 1
             ? std::chrono::duration<double, std::milli>(times.back() - times.front()).count() / (times.size() - 1) : 0;
-        printf("%s,%.3f,%.3f,%.4f,%d,%d,%.3f\n", name, wall, cpu, cpu * 100 / wall, polls, fake::calls, mean);
+        printf("%s,%.3f,%.3f,%.4f,%d,%zu,%.3f\n", name, wall, cpu, cpu * 100 / wall, polls, times.size(), mean);
     };
     {
         AutoClickerController c;
@@ -67,6 +67,14 @@ int main(int argc, char** argv)
         measure("active_10ms", [&] { wait(5000); });
         c.toggleProfile(p->id());
         if (!fake::calls) return 2;
+        p->setTargetButtonCode(VK_LBUTTON);
+        c.toggleProfile(p->id());
+        measure("mouse_10ms", [&] { wait(5000); });
+        c.toggleProfile(p->id());
+        if (fake::times.empty()) return 2;
+#ifndef BASELINE
+        if (fake::calls != 2 * fake::times.size()) qFatal("Unbalanced mouse input");
+#endif
         c.removeProfile(p->id());
         c.addProfile();
     }

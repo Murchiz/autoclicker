@@ -84,7 +84,6 @@ private slots:
     void onHotkeyReleased(int profileId);
 
 private:
-    Clicker* m_clicker;
     KeyBinder* m_keyBinder;
     QList<ClickProfile*> m_profiles;
     QTimer m_saveTimer;

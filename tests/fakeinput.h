@@ -5,6 +5,7 @@
 #include <vector>
 
 namespace fake {
+inline DWORD clickerProcess = GetCurrentProcessId();
 inline HOOKPROC keyboard = nullptr, mouse = nullptr;
 inline HHOOK hook(int kind, HOOKPROC callback, HINSTANCE, DWORD)
 {
@@ -18,13 +19,22 @@ inline std::vector<std::chrono::steady_clock::time_point> times;
 inline UINT send(UINT count, INPUT* inputs, int)
 {
     ++calls;
-    times.push_back(std::chrono::steady_clock::now());
+    // Benchmark click starts, not the separate mouse-up calls.
+    constexpr DWORD mouseUp = MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP;
+    if (inputs[0].type != INPUT_MOUSE || !(inputs[0].mi.dwFlags & mouseUp))
+        times.push_back(std::chrono::steady_clock::now());
     last = inputs[0];
     return qMin(count, accepted);
 }
 inline int posts = 0;
-inline BOOL post(HWND, UINT, WPARAM, LPARAM) { return ++posts != 2; }
+inline MSG lastPosts[3]{};
+inline BOOL post(HWND window, UINT message, WPARAM param, LPARAM data)
+{
+    lastPosts[posts % 3] = {window, message, param, data};
+    return ++posts != 2;
 }
+}
+#define GetCurrentProcessId() fake::clickerProcess
 #define SetWindowsHookExW fake::hook
 #define UnhookWindowsHookEx(...) TRUE
 #define CallNextHookEx(...) 0

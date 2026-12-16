@@ -47,7 +47,7 @@ BOOL CALLBACK collectWindow(HWND window, LPARAM context)
     return TRUE;
 }
 
-HWND findUniqueWindow(const Clicker::WindowTarget& target, HWND parent = nullptr)
+HWND findUniqueWindow(const Clicker::WindowTarget& target, HWND parent, bool allowTitleChange = false)
 {
     QList<HWND> windows;
     const auto context = reinterpret_cast<LPARAM>(&windows);
@@ -58,6 +58,8 @@ HWND findUniqueWindow(const Clicker::WindowTarget& target, HWND parent = nullptr
     }
 
     HWND match = nullptr;
+    HWND renamed = nullptr;
+    bool multipleRenamed = false;
     for (HWND window : windows) {
         if (parent) {
             if (GetDlgCtrlID(window) != target.controlId
@@ -66,14 +68,32 @@ HWND findUniqueWindow(const Clicker::WindowTarget& target, HWND parent = nullptr
             DWORD pid = 0;
             if (!IsWindowVisible(window) || !GetWindowThreadProcessId(window, &pid)
                 || pid == GetCurrentProcessId() || classNameOf(window) != target.windowClass
-                || titleOf(window, target.windowClass) != target.title
                 || executableOf(pid).compare(target.executable, Qt::CaseInsensitive) != 0) continue;
+            if (titleOf(window, target.windowClass) != target.title) {
+                if (allowTitleChange) {
+                    if (renamed) multipleRenamed = true;
+                    renamed = window;
+                }
+                continue;
+            }
         }
         // Never choose between indistinguishable windows based on enumeration order.
         if (match) return nullptr;
         match = window;
     }
-    return match;
+    if (match) return match;
+    return multipleRenamed ? nullptr : renamed;
+}
+
+bool resolveReceiver(Clicker::WindowTarget& target)
+{
+    if (matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
+        && rootWindow(target.receiver) == target.window) return true;
+
+    target.receiver = target.receiverClass.isEmpty() ? target.window : findUniqueWindow(target, target.window);
+    if (!target.receiver || rootWindow(target.receiver) != target.window) return false;
+    target.receiverThread = GetWindowThreadProcessId(target.receiver, &target.receiverProcess);
+    return target.receiverThread != 0;
 }
 
 bool isExtendedKey(int keyCode, UINT scan)
@@ -108,6 +128,25 @@ Clicker::Clicker(QObject* parent)
     : QObject(parent)
 {
     initializeKeyMap();
+    m_releaseTimer.setSingleShot(true);
+    m_releaseTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_releaseTimer, &QTimer::timeout, this, [this] {
+        if (!releaseMouse()) emit releaseFailed();
+    });
+}
+
+Clicker::~Clicker()
+{
+    releaseMouse();
+}
+
+bool Clicker::releaseMouse()
+{
+    if (!m_pendingRelease.mi.dwFlags) return true;
+    m_releaseTimer.stop();
+    if (!SendInput(1, &m_pendingRelease, sizeof(INPUT))) return false;
+    m_pendingRelease = {};
+    return true;
 }
 
 void Clicker::initializeKeyMap()
@@ -382,23 +421,21 @@ bool Clicker::resolveWindow(WindowTarget& target, bool requireReceiver)
         if (target.executable.isEmpty() || target.windowClass.isEmpty() || target.title.isEmpty()) {
             return false;
         }
-        target.window = findUniqueWindow(target);
+        target.window = findUniqueWindow(target, nullptr, requireReceiver);
         if (!target.window) return false;
         target.windowThread = GetWindowThreadProcessId(target.window, &target.windowProcess);
         if (!target.windowThread) return false;
     }
     if (!requireReceiver) return true;
-    if (matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
-        && rootWindow(target.receiver) == target.window) return true;
-
-    target.receiver = target.receiverClass.isEmpty() ? target.window : findUniqueWindow(target, target.window);
-    if (!target.receiver || rootWindow(target.receiver) != target.window) return false;
-    target.receiverThread = GetWindowThreadProcessId(target.receiver, &target.receiverProcess);
-    return target.receiverThread != 0;
+    if (!resolveReceiver(target)) return false;
+    target.title = titleOf(target.window, target.windowClass);
+    return true;
 }
 
 Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* target)
 {
+    // A delayed timer must never leave the previous press down across clicks.
+    if (!releaseMouse()) return ClickResult::Failed;
     if (target && !matchesWindow(target->window, target->windowThread, target->windowProcess)) {
         return ClickResult::TargetUnavailable;
     }
@@ -433,18 +470,27 @@ Clicker::ClickResult Clicker::performClick(int keyCode, const WindowTarget* targ
             return ClickResult::WaitingForWindow;
         }
     }
+    if (mouse) {
+        // Give applications that sample button state a distinct pressed phase.
+        // The profile's independent click timer still controls down-to-down cadence.
+        if (!SendInput(1, inputs, sizeof(INPUT))) return ClickResult::Failed;
+        m_pendingRelease = inputs[1];
+        m_releaseTimer.start(5);
+        return ClickResult::Sent;
+    }
     const UINT sent = SendInput(2, inputs, sizeof(INPUT));
     if (sent == 1) SendInput(1, &inputs[1], sizeof(INPUT));
     return sent == 2 ? ClickResult::Sent : ClickResult::Failed;
 }
 
-Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
+Clicker::ClickResult Clicker::postClick(int keyCode, WindowTarget& target)
 {
-    if (!matchesWindow(target.window, target.windowThread, target.windowProcess)
-        || !matchesWindow(target.receiver, target.receiverThread, target.receiverProcess)
-        || rootWindow(target.receiver) != target.window) {
+    if (!matchesWindow(target.window, target.windowThread, target.windowProcess)) {
         return ClickResult::TargetUnavailable;
     }
+    // A renderer can disappear or briefly have two matching controls on focus
+    // changes. Stay bound to the original window and wait for a unique receiver.
+    if (!resolveReceiver(target)) return ClickResult::WaitingForWindow;
 
     UINT downMessage, upMessage;
     WPARAM downParam, upParam;
@@ -453,7 +499,7 @@ Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
         RECT rect{};
         if (!IsIconic(target.window)
             && (!GetClientRect(target.receiver, &rect) || !PtInRect(&rect, target.clientPoint))) {
-            return ClickResult::Failed;
+            return ClickResult::WaitingForWindow;
         }
         const auto& action = mouseActions[keyCodeToMouseButton(keyCode)];
         downMessage = action.messageDown;
@@ -461,6 +507,8 @@ Clicker::ClickResult Clicker::postClick(int keyCode, const WindowTarget& target)
         downParam = MAKEWPARAM(action.state, action.xButton);
         upParam = MAKEWPARAM(0, action.xButton);
         downData = upData = MAKELPARAM(target.clientPoint.x, target.clientPoint.y);
+        // Some receivers use their last hover position rather than the button coordinates.
+        if (!PostMessageW(target.receiver, WM_MOUSEMOVE, 0, downData)) return ClickResult::Failed;
     } else {
         const UINT scan = MapVirtualKeyExW(keyCode, MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(target.receiverThread));
         const UINT vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
