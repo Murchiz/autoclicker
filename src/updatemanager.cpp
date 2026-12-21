@@ -45,10 +45,13 @@ bool successful(QNetworkReply *reply)
 
 bool UpdateManager::installed()
 {
-    QSettings install(QStringLiteral("HKEY_CURRENT_USER\\Software\\Murchiz\\AutoClicker"),
-                      QSettings::NativeFormat);
-    return QFileInfo(install.value("Executable").toString())
-        == QFileInfo(QCoreApplication::applicationFilePath());
+    // QSettings can create an empty key even when probing a portable copy.
+    wchar_t path[32768];
+    DWORD size = sizeof(path);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Murchiz\\AutoClicker", L"Executable",
+                     RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS)
+        return false;
+    return QFileInfo(QString::fromWCharArray(path)) == QFileInfo(QCoreApplication::applicationFilePath());
 }
 
 UpdateManager::UpdateManager(const QString &directory, const QByteArray &modulus,
