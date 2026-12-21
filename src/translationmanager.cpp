@@ -11,6 +11,7 @@ const TranslationMap& englishTranslations()
 {
     static const TranslationMap translations = {
         {QStringLiteral("app_title"), QStringLiteral("AutoClicker")},
+        {QStringLiteral("update_ready"), QStringLiteral("Update ready. It will install when you close AutoClicker.")},
         {QStringLiteral("profiles_count"), QStringLiteral("Profiles: %1")},
         {QStringLiteral("language"), QStringLiteral("Language")},
         {QStringLiteral("press_target"), QStringLiteral("Press any key or mouse button to set target...")},
@@ -66,6 +67,7 @@ const TranslationMap& russianTranslations()
         {QStringLiteral("duplicate"), QStringLiteral("Копировать")},
         {QStringLiteral("cps"), QStringLiteral("До %1 нажатий/с")},
         {QStringLiteral("app_title"), QStringLiteral("Автокликер")},
+        {QStringLiteral("update_ready"), QStringLiteral("Обновление готово. Оно установится при закрытии приложения.")},
         {QStringLiteral("profiles_count"), QStringLiteral("Профилей: %1")},
         {QStringLiteral("language"), QStringLiteral("Язык")},
         {QStringLiteral("press_target"), QStringLiteral("Нажмите любую клавишу или кнопку мыши, чтобы выбрать кнопку нажатия...")},

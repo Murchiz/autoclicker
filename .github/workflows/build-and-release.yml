@@ -92,43 +92,39 @@ jobs:
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
 
-      - name: Determine Release Information
-        id: release_info
+      - name: Determine release version
         shell: pwsh
+        env:
+          REQUESTED_TAG: ${{ inputs.tag_name }}
+          REQUESTED_RELEASE: ${{ inputs.release }}
         run: |
-          $shouldRelease = "false"
-          $tagName = ""
-
-          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match "^v") {
-              $shouldRelease = "true"
-              $tagName = $env:GITHUB_REF_NAME
-          } elseif ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.release }}" -eq "true") {
-              $shouldRelease = "true"
-              if ("${{ inputs.tag_name }}" -ne "") {
-                  $tagName = "${{ inputs.tag_name }}"
-              } else {
-                  # Extract version from CMakeLists.txt
-                  $cmakeContent = Get-Content -Path "CMakeLists.txt" -Raw
-                  if ($cmakeContent -match 'project\s*\(\s*\w+\s+VERSION\s+([0-9\.]+)') {
-                      $tagName = "v" + $matches[1]
-                  } else {
-                      $tagName = "v1.0.0"
-                  }
-              }
+          $project = Get-Content CMakeLists.txt -Raw
+          if ($project -notmatch 'project\(autoclicker VERSION (\d+\.\d+\.\d+) ') { throw 'Missing project version' }
+          $version = $Matches[1]
+          $release = $env:GITHUB_REF_TYPE -eq 'tag' -or $env:REQUESTED_RELEASE -eq 'true'
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:REQUESTED_TAG = $env:GITHUB_REF_NAME }
+          if ($release -and $env:REQUESTED_TAG -and $env:REQUESTED_TAG -cne $tag) {
+              throw "Release tag must match CMake version $tag"
           }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          "SHOULD_RELEASE=$($release.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
 
-          Write-Host "Should Release: $shouldRelease"
-          Write-Host "Release Tag: $tagName"
-
-          echo "SHOULD_RELEASE=$shouldRelease" >> $env:GITHUB_ENV
-          echo "RELEASE_TAG=$tagName" >> $env:GITHUB_ENV
-          echo "should_release=$shouldRelease" >> $env:GITHUB_OUTPUT
-          echo "release_tag=$tagName" >> $env:GITHUB_OUTPUT
+      - name: Derive public update key
+        if: env.SHOULD_RELEASE == 'true'
+        shell: pwsh
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+        run: |
+          $modulus = node packaging/sign.mjs public
+          if ($LASTEXITCODE -or $modulus.Length -ne 512) { throw 'Missing or invalid release signing key' }
+          "UPDATE_MODULUS=$modulus" >> $env:GITHUB_ENV
 
       - name: Configure CMake
         shell: pwsh
         run: |
-          $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DBUILD_TESTING=ON")
+          $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DBUILD_TESTING=ON", "-DUPDATE_MODULUS=$env:UPDATE_MODULUS")
           if ($env:SHOULD_RELEASE -eq 'false') {
               git archive --format=zip -o "$env:RUNNER_TEMP/before.zip" $env:BENCHMARK_BASE src
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -142,7 +138,7 @@ jobs:
         run: |
           cmake --build --preset cmake-release --parallel
 
-      - name: Run controller tests
+      - name: Run controller and signed update tests
         run: ctest --test-dir build/cmake-release --output-on-failure
 
       - name: Compare controller benchmarks
@@ -160,29 +156,71 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install and Deploy Self-Contained Bundle
+      - name: Package and verify ZIP and installer
         shell: pwsh
         run: |
-          cmake --build --preset cmake-release-install
-
-      - name: Package Release Archive
-        shell: pwsh
-        run: |
-          $installDir = "build/install/cmake-release"
-          $zipName = "AutoClicker-windows-x64.zip"
-          
-          if ($env:RELEASE_TAG -ne "") {
-              $zipName = "AutoClicker-$($env:RELEASE_TAG)-windows-x64.zip"
+          function Find-InnoCompiler {
+              $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($command) { return $command.Source }
+              Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+                  Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           }
+          $iscc = Find-InnoCompiler
+          if (!$iscc) {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE) { throw 'Could not install Inno Setup' }
+              $iscc = Find-InnoCompiler
+          }
+          if (!$iscc) { throw 'Inno Setup compiler is required' }
+          ./packaging/package.ps1 -Iscc $iscc
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
 
-          Compress-Archive -Path "$installDir\*" -DestinationPath $zipName -Force
-          echo "ZIP_PATH=$zipName" >> $env:GITHUB_ENV
+      - name: Test silent installation and upgrade on the disposable runner
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $key = 'HKCU:\Software\Murchiz\AutoClicker'
+          if (Test-Path $key) { throw 'Expected an empty installation environment' }
+          $testDir = Join-Path $env:RUNNER_TEMP 'setup-test'
+          $app = Join-Path $testDir 'app'
+          $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS')
+          # Simulate the prior installer with the same payload and an older registration.
+          & $env:ISCC_PATH /Q "/DBundle=$env:PACKAGE_DIR\bundle" /DAppVersion=0.0.0 /DRuntimeVersion=14.0.0.0 "/O$testDir" packaging/AutoClicker.iss
+          if ($LASTEXITCODE) { throw 'Test installer build failed' }
+          $previous = Join-Path $testDir 'AutoClicker-v0.0.0-Setup.exe'
+          $setup = Join-Path $env:PACKAGE_DIR "AutoClicker-v$env:APP_VERSION-Setup.exe"
+          $install = Start-Process $previous -ArgumentList ($options + "/DIR=`"$app`"") -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -or (Get-ItemProperty $key).Version -ne '0.0.0') { throw 'Initial installation failed' }
+          $upgrade = Start-Process $setup -ArgumentList ($options + '/AUTOUPDATE=1') -WindowStyle Hidden -PassThru -Wait
+          $record = Get-ItemProperty $key
+          if ($upgrade.ExitCode -or $record.Version -ne $env:APP_VERSION -or $record.Executable -ne "$app\bin\autoclicker.exe") {
+              throw "In-place upgrade failed with exit code $($upgrade.ExitCode)"
+          }
+          if ((Get-FileHash $record.Executable).Hash -ne (Get-FileHash "$env:PACKAGE_DIR\bundle\bin\autoclicker.exe").Hash) {
+              throw 'Installed binary is different from the packaged executable'
+          }
+          $downgrade = Start-Process $previous -ArgumentList $options -WindowStyle Hidden -PassThru -Wait
+          if (!$downgrade.ExitCode -or (Get-ItemProperty $key).Version -ne $env:APP_VERSION) { throw 'Downgrade accepted' }
+
+      - name: Render a frame with the extracted ZIP
+        shell: pwsh
+        run: ./tests/packaged-renderers.ps1 -PackageDir $env:PACKAGE_DIR -Qt $env:QT_ROOT_DIR -Renderers software
+
+      - name: Sign release manifest
+        if: env.SHOULD_RELEASE == 'true'
+        shell: pwsh
+        env:
+          UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
+        run: node packaging/sign.mjs sign "$env:PACKAGE_DIR" "$env:APP_VERSION"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v7
         with:
           name: AutoClicker-windows-x64
-          path: ${{ env.ZIP_PATH }}
+          path: |
+            ${{ env.PACKAGE_DIR }}/*.zip
+            ${{ env.PACKAGE_DIR }}/*-Setup.exe
+            ${{ env.PACKAGE_DIR }}/update.json
           retention-days: 14
 
       - name: Generate Changelog from Commits
@@ -198,16 +236,16 @@ jobs:
               $previousTag = $(git describe --tags --abbrev=0 2>$null)
           }
 
-          $logRange = "HEAD"
+          $logRange = @('HEAD')
           if ($previousTag -and $previousTag -ne $tag) {
-              $logRange = "$previousTag..HEAD"
+              $logRange = @("$previousTag..HEAD")
               Write-Host "Generating changelog between $previousTag and $tag"
           } else {
               Write-Host "Generating changelog for recent commits"
-              $logRange = "-n 30 HEAD"
+              $logRange = @('-n', '30', 'HEAD')
           }
 
-          $commits = git log $logRange --pretty=format:"* %s ([%h](https://github.com/${{ github.repository }}/commit/%H))" --no-merges
+          $commits = git log @logRange --pretty=format:"* %s ([%h](https://github.com/${{ github.repository }}/commit/%H))" --no-merges
           
           $changelogContent = @()
           $changelogContent += "## What's Changed in $tag"
@@ -236,7 +274,7 @@ jobs:
               git tag -a $tag -m "Release $tag"
               git push origin $tag
           } else {
-              Write-Host "Tag $tag already exists"
+              if ((git rev-list -n 1 $tag) -ne (git rev-parse HEAD)) { throw "Tag $tag points to a different commit" }
           }
 
       - name: Create GitHub Release
@@ -246,7 +284,11 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: AutoClicker ${{ env.RELEASE_TAG }}
           body_path: ${{ env.CHANGELOG_PATH }}
-          files: ${{ env.ZIP_PATH }}
+          fail_on_unmatched_files: true
+          files: |
+            ${{ env.PACKAGE_DIR }}/*.zip
+            ${{ env.PACKAGE_DIR }}/*-Setup.exe
+            ${{ env.PACKAGE_DIR }}/update.json
           draft: false
           prerelease: ${{ inputs.prerelease || false }}
           generate_release_notes: true

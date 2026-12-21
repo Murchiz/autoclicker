@@ -13,11 +13,22 @@ A modern autoclicker application built with C++ and Qt/QML featuring a clean, da
 - **Window Targeting**: Restrict a profile to one window using foreground `SendInput` or background `PostMessageW`
 - **Comprehensive Key Support**: Supports all standard keyboard keys including letter keys, numbers, function keys, navigation keys, numpad, mouse buttons, media keys, and modifier keys
 
-## Requirements
+## Windows downloads
+
+Choose a [release](https://github.com/Murchiz/autoclicker/releases/latest) for Windows 10 (1809 or later) or Windows 11 x64. Both downloads include Qt.
+
+- **Setup.exe** installs for the current user, adds a Start menu shortcut and offers Microsoft's Visual C++ download if the runtime is missing or outdated. Run that prerequisite, then retry setup.
+- **Portable ZIP** extracts with Windows Explorer. Install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vc14/vc_redist.x64.exe) if needed. Extract each new version to a fresh folder and run `bin\autoclicker.exe`. Portable copies make no update checks.
+
+Both versions share the same per-user profiles and language settings. The app defaults to Direct3D 11. Set `QSG_RHI_BACKEND` to `d3d12` or `vulkan` to override it on compatible systems, or set `QT_QUICK_BACKEND=software`. If Qt reports a graphics initialization error, AutoClicker retries once with software rendering.
+
+Installed release builds check GitHub for stable versions on startup at most once per day. They download in the background, display a notice when ready and apply the update on normal exit without reopening the app. Close other instances first. Elevated sessions skip updates. If a newer Visual C++ runtime is needed or Windows blocks installation, run the latest setup manually. The executable has no Authenticode certificate, so Windows may display an unknown publisher warning.
+
+## Build requirements
 
 - **CMake** 3.25 or higher
 - **Ninja**
-- **Qt 6** (Core, Gui, Quick, Qml modules)
+- **Qt 6** (CI uses 6.12.1 with Core, Gui, Quick, Qml, Network and Quick Controls)
 - **C++23** compatible compiler (MSVC 2022 recommended)
 - **Windows** (uses Win32 API for input simulation and global hotkeys)
 
@@ -63,13 +74,25 @@ cmake --preset cmake-release
 # Build
 cmake --build --preset cmake-release
 
-# Deploy self-contained folder to build/install/cmake-release/
+# Deploy the Qt bundle to build/install/cmake-release/
 cmake --build --preset cmake-release-install
 ```
 
+### Packaging and release signing
+
+From an x64 MSVC developer PowerShell with 7-Zip and Inno Setup on PATH, run `./packaging/package.ps1` after building. Pass `-Iscc 'path\to\ISCC.exe'` if needed. Each run creates a clean package directory under the build tree. The script enforces the strict 20,000,000-byte ZIP limit and compares every file after Windows extraction. Run `./tests/packaged-renderers.ps1 -PackageDir <package-directory> -Qt <Qt-prefix>` on a machine with compatible drivers to test all four rendering paths using isolated inputs.
+
+Before the **first** release, generate one RSA-3072 private key outside this checkout with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out autoclicker-release.pem`. Store the entire PEM as the GitHub Actions secret `UPDATE_PRIVATE_KEY`, restrict release workflows to trusted revisions, and keep an offline backup. Never commit the key. Losing or replacing it requires users of existing builds to upgrade manually.
+
+1. Update the CMake project version to a new numeric `X.Y.Z`. Push a matching `vX.Y.Z` tag or dispatch the release workflow. Use the prerelease option for test releases.
+2. CI derives the public key for the executable and signs the installer size, version and SHA-256 digest with RSA-PSS/SHA-256. It publishes the versioned installer, portable ZIP and `update.json`. Release builds fail without the secret. Ordinary developer/PR builds omit the key and never check for updates.
+3. Keep the GitHub latest release pointing at the newest stable version. Installed copies verify the signed manifest with Windows CNG and check the installer hash again before launch. The updater only accepts newer versions from the configured repository. It caches the pending update under the app's local data directory until a successful upgrade.
+
+For release validation, install a previous signed build in a clean Windows VM, edit a profile, launch as a standard user after the next stable release, and close when the update notice appears. Confirm the new version is installed without a restart, profiles remain stopped and preferences survive. Repeat with the network disconnected and verify that the portable copy still runs independently.
+
 ## Tests and performance comparison
 
-Run in a Developer PowerShell with MSVC, Ninja, Qt 6 (including Qt Test and Quick Controls), and Qt's `bin` directory on `PATH`. The normal build includes tests unless configured with `-DBUILD_TESTING=OFF`.
+Run in a Developer PowerShell with MSVC, Ninja, Qt 6 (including Qt Test and Quick Controls), and Qt's `bin` directory on `PATH`. The normal build includes tests unless configured with `-DBUILD_TESTING=OFF`. With Node.js available at configure time, CTest also exercises signed updates using an ephemeral key and simulated network replies.
 
 ```powershell
 ctest --test-dir build/cmake-release --output-on-failure
