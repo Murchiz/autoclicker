@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QQmlApplicationEngine>
+#include <QQuickWindow>
 #include "translationmanager.h"
 #include "autoclickercontroller.h"
 
@@ -332,8 +333,22 @@ private slots:
         qmlRegisterUncreatableType<ClickProfile>("AutoClicker", 1, 0, "ClickProfile", "Model only");
         QQmlApplicationEngine engine;
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        const bool packaged = qEnvironmentVariableIsSet("TEST_PACKAGED_RENDERER");
+        if (packaged)
+            engine.setInitialProperties({{"visible", false}});
         engine.load(QUrl::fromLocalFile(QFINDTESTDATA("../qml/main.qml")));
         QCOMPARE(engine.rootObjects().size(), 1);
+        if (packaged) {
+            auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+            QVERIFY(window);
+            window->create();
+            QVERIFY(!window->grabWindow().isNull());
+            const auto api = window->rendererInterface()->graphicsApi();
+            const QMap<int, QString> names{
+                {QSGRendererInterface::Direct3D11, "d3d11"}, {QSGRendererInterface::Direct3D12, "d3d12"},
+                {QSGRendererInterface::Vulkan, "vulkan"}, {QSGRendererInterface::Software, "software"}};
+            QCOMPARE(names.value(api), qEnvironmentVariable("TEST_PACKAGED_RENDERER"));
+        }
         QCoreApplication::processEvents();
         c.setIntervalSeconds(1, 4.0);
         QCoreApplication::processEvents();

@@ -1,6 +1,10 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
-#include <QIcon>
+#include <QProcess>
+#include <QQuickWindow>
+#include <QStandardPaths>
+#include <memory>
+#include <qt_windows.h>
 #include <QDebug>
 #include <QFile>
 #include <QTextStream>
@@ -9,13 +13,28 @@
 #include "clicker.h"
 #include "models/clickprofile.h"
 #include "translationmanager.h"
+#include "updatemanager.h"
 
 int main(int argc, char *argv[])
 {
+    const bool softwareRetry = qEnvironmentVariable("QT_QUICK_BACKEND") == "software";
     QGuiApplication app(argc, argv);
     app.setApplicationName("AutoClicker");
-    app.setApplicationVersion("1.0.0");
+    app.setApplicationVersion(APP_VERSION);
     app.setOrganizationName("AutoClicker");
+
+    std::unique_ptr<QNetworkAccessManager> network;
+    std::unique_ptr<UpdateManager> updater;
+    if (UpdateManager::installed()) {
+        // All installed instances hold this mutex until the OS tears the process down.
+        if (CreateMutexW(nullptr, FALSE, L"Murchiz.AutoClicker.Running")
+            && !UpdateManager::elevated() && QByteArray(UPDATE_MODULUS).size() == 512) {
+            network = std::make_unique<QNetworkAccessManager>();
+            updater = std::make_unique<UpdateManager>(
+                QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/updates",
+                QByteArray::fromBase64(UPDATE_MODULUS), *network);
+        }
+    }
 
     // Initialize key map (must be called before any AutoClickerController is created)
     Clicker::initializeKeyMap();
@@ -63,7 +82,36 @@ int main(int argc, char *argv[])
         }
     }, Qt::QueuedConnection);
 
+    engine.setInitialProperties({{"visible", false},
+                                 {"updater", QVariant::fromValue<QObject *>(updater.get())}});
     engine.load(url);
+    if (engine.rootObjects().isEmpty())
+        return 1;
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window)
+        return 1;
 
-    return app.exec();
+    bool graphicsFailed = false;
+    bool normalClose = false;
+    QObject::connect(window, &QQuickWindow::sceneGraphError, &app,
+                     [&](QQuickWindow::SceneGraphError, const QString &error) {
+        appendStartupLog(error);
+        graphicsFailed = true;
+        app.exit(1);
+    }, Qt::QueuedConnection);
+    QObject::connect(&app, &QGuiApplication::lastWindowClosed, &app, [&] {
+        normalClose = !app.isSavingSession();
+    });
+    window->show();
+    if (updater)
+        updater->start();
+    const int result = app.exec();
+    if (graphicsFailed && !softwareRetry) {
+        qputenv("QT_QUICK_BACKEND", "software");
+        qunsetenv("QSG_RHI_BACKEND");
+        return QProcess::startDetached(app.applicationFilePath(), {}) ? 0 : 1;
+    }
+    if (updater && normalClose && result == 0 && !graphicsFailed)
+        updater->applyOnExit();
+    return result;
 }

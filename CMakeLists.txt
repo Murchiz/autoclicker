@@ -29,7 +29,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(GNUInstallDirs)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick Qml)
+find_package(Qt6 6.7 REQUIRED COMPONENTS Core Gui Quick Qml Network)
+
+set(UPDATE_MODULUS "" CACHE STRING "Base64 RSA-3072 public modulus for installed updates")
+if(UPDATE_MODULUS AND NOT UPDATE_MODULUS MATCHES "^[A-Za-z0-9+/]+$")
+    message(FATAL_ERROR "Invalid update key")
+endif()
 
 qt_policy(SET QTP0001 NEW)
 qt_policy(SET QTP0004 NEW)
@@ -41,6 +46,8 @@ set(SOURCES
     src/keybinder.cpp
     src/models/clickprofile.cpp
     src/translationmanager.cpp
+    src/updatemanager.cpp
+    src/updatemanifest.cpp
 )
 
 set(HEADERS
@@ -52,6 +59,9 @@ set(HEADERS
 )
 
 qt_add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS})
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    APP_VERSION="${PROJECT_VERSION}" UPDATE_MODULUS="${UPDATE_MODULUS}")
+file(WRITE "${CMAKE_BINARY_DIR}/app-version.txt" "${PROJECT_VERSION}")
 
 qt_add_qml_module(${PROJECT_NAME}
     URI AutoClicker
@@ -77,6 +87,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Qt6::Gui
     Qt6::Quick
     Qt6::Qml
+    Qt6::Network
+    bcrypt
+    advapi32
     user32
 )
 
@@ -93,6 +106,10 @@ qt_generate_deploy_qml_app_script(
     TARGET ${PROJECT_NAME}
     OUTPUT_SCRIPT deploy_script
     NO_UNSUPPORTED_PLATFORM_ERROR
+    NO_COMPILER_RUNTIME
+    NO_TRANSLATIONS
+    DEPLOY_TOOL_OPTIONS --no-opengl-sw --no-system-dxc-compiler
+        --no-system-d3d-compiler --skip-plugin-types qmltooling
 )
 
 install(SCRIPT ${deploy_script})

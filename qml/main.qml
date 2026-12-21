@@ -19,6 +19,7 @@ Window {
         || AC.AutoClickerController.isListeningForKeybind
     readonly property bool isPickingWindow: AC.AutoClickerController.isPickingWindow
     property string notice: ""
+    property QtObject updater: null
 
     Timer {
         id: dismiss
@@ -328,9 +329,10 @@ Window {
                 anchors.left: parent.left
                 anchors.right: stopAll.left
                 anchors.verticalCenter: parent.verticalCenter
-                text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor("footer_hint")
+                text: AC.TranslationManager.currentLanguage && AC.TranslationManager.textFor(
+                    root.updater && root.updater.ready ? "update_ready" : "footer_hint")
                 font.pixelSize: 12
-                color: "#666666"
+                color: root.updater && root.updater.ready ? "#82cf92" : "#666666"
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
             }
